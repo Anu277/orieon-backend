@@ -1,0 +1,230 @@
+"""IP geolocation + country-wise pricing/provider using ip-api.com (free tier)."""
+
+import httpx
+from typing import Optional
+
+# ── In-memory plans cache ─────────────────────────────────────────────────────
+# Built from DB (India INR) + Paddle API (international prices)
+# Keyed by country code. Refreshed via admin endpoint.
+_plans_cache: Optional[dict] = None
+
+
+def get_plans_cache() -> Optional[dict]:
+    return _plans_cache
+
+
+def set_plans_cache(cache: dict) -> None:
+    global _plans_cache
+    _plans_cache = cache
+
+
+def invalidate_plans_cache() -> None:
+    global _plans_cache
+    _plans_cache = None
+
+
+async def build_plans_cache(india_monthly: int, india_yearly: int, india_features: str = "", india_monthly_name: str = "Premium - Monthly", india_yearly_name: str = "Premium - Yearly", free_trial_days: int = 7, free_features: str = "") -> dict:
+    """
+    Build the full plans cache from DB India prices + Paddle international prices.
+    india_monthly / india_yearly are in paise (smallest INR unit).
+    Returns a dict keyed by country code with full pricing info.
+    """
+    cache = {}
+
+    # India entry from DB
+    india_monthly_display = _format_amount(india_monthly, "INR")
+    india_yearly_display = _format_amount(india_yearly, "INR")
+    india_strike = _format_amount(india_monthly * 12, "INR")
+    india_savings = _format_amount(india_monthly * 12 - india_yearly, "INR")
+
+    cache["IN"] = {
+        "country_code": "IN",
+        "currency": "INR",
+        "monthly": india_monthly,
+        "yearly": india_yearly,
+        "monthly_display": india_monthly_display,
+        "yearly_display": india_yearly_display,
+        "yearly_strike_display": india_strike,
+        "yearly_savings_display": india_savings,
+        "provider": "razorpay",
+        "monthly_name": india_monthly_name,
+        "yearly_name": india_yearly_name,
+        "features": india_features,
+        "free_features": free_features,
+        "free_trial_days": free_trial_days,
+    }
+
+    # All other countries from COUNTRY_PRICING table
+    for cc, p in COUNTRY_PRICING.items():
+        if cc == "IN":
+            continue
+        cur = p["currency"]
+        m = p["monthly"]
+        y = p["yearly"]
+        cache[cc] = {
+            "country_code": cc,
+            "currency": cur,
+            "monthly": m,
+            "yearly": y,
+            "monthly_display": _format_amount(m, cur),
+            "yearly_display": _format_amount(y, cur),
+            "yearly_strike_display": _format_amount(m * 12, cur),
+            "yearly_savings_display": _format_amount(m * 12 - y, cur),
+            "provider": p["provider"],
+            "monthly_name": india_monthly_name,
+            "yearly_name": india_yearly_name,
+            "features": india_features,
+            "free_features": free_features,
+            "free_trial_days": free_trial_days,
+        }
+
+    # Default (VPN / unknown)
+    p = _DEFAULT_PRICING
+    cur = p["currency"]
+    m, y = p["monthly"], p["yearly"]
+    cache["__default__"] = {
+        "country_code": "",
+        "currency": cur,
+        "monthly": m,
+        "yearly": y,
+        "monthly_display": _format_amount(m, cur),
+        "yearly_display": _format_amount(y, cur),
+        "yearly_strike_display": _format_amount(m * 12, cur),
+        "yearly_savings_display": _format_amount(m * 12 - y, cur),
+        "provider": p["provider"],
+        "monthly_name": india_monthly_name,
+        "yearly_name": india_yearly_name,
+        "features": india_features,
+        "free_features": free_features,
+        "free_trial_days": free_trial_days,
+        "is_vpn": True,
+    }
+
+    set_plans_cache(cache)
+    return cache
+
+
+def get_pricing_from_cache(country_code: str, is_vpn: bool = False) -> dict:
+    """Get pricing for a country from cache. Falls back to __default__ if not found."""
+    cache = _plans_cache
+    if not cache:
+        # Cache not built yet — fall back to live geo table
+        return get_pricing_for_country(country_code, is_vpn)
+    if is_vpn or not country_code:
+        entry = cache.get("__default__", {})
+        entry = entry.copy()
+        entry["is_vpn"] = True
+        return entry
+    entry = cache.get(country_code.upper(), cache.get("__default__", {}))
+    entry = entry.copy()
+    entry["is_vpn"] = False
+    return entry
+
+# ── Country → (currency, monthly_amount, yearly_amount, provider) ─────────────
+# Amounts are in the smallest unit of the currency (paise for INR, cents for USD/GBP/etc.)
+# For zero-decimal currencies (JPY, KRW, IDR, VND) amount = face value.
+
+_ZERO_DECIMAL = {"JPY", "KRW", "IDR", "VND", "NGN", "PKR", "BDT"}
+
+COUNTRY_PRICING: dict[str, dict] = {
+    "IN":  {"currency": "INR",  "monthly":   14900, "yearly":   99900, "provider": "razorpay"},
+    "US":  {"currency": "USD",  "monthly":     900, "yearly":    7900, "provider": "paddle"},
+    "GB":  {"currency": "GBP",  "monthly":     700, "yearly":    5900, "provider": "paddle"},
+    "AU":  {"currency": "AUD",  "monthly":    1200, "yearly":    9900, "provider": "paddle"},
+    "DE":  {"currency": "EUR",  "monthly":     700, "yearly":    5900, "provider": "paddle"},
+    "FR":  {"currency": "EUR",  "monthly":     700, "yearly":    5900, "provider": "paddle"},
+    "NL":  {"currency": "EUR",  "monthly":     700, "yearly":    5900, "provider": "paddle"},
+    "ES":  {"currency": "EUR",  "monthly":     700, "yearly":    5900, "provider": "paddle"},
+    "IT":  {"currency": "EUR",  "monthly":     700, "yearly":    5900, "provider": "paddle"},
+    "CA":  {"currency": "CAD",  "monthly":    1000, "yearly":    8500, "provider": "paddle"},
+    "SG":  {"currency": "SGD",  "monthly":    1000, "yearly":    8500, "provider": "paddle"},
+    "AE":  {"currency": "AED",  "monthly":    2500, "yearly":   19900, "provider": "paddle"},
+    "JP":  {"currency": "JPY",  "monthly":     900, "yearly":    7500, "provider": "paddle"},
+    "BR":  {"currency": "BRL",  "monthly":    1500, "yearly":   12000, "provider": "paddle"},
+    "MX":  {"currency": "MXN",  "monthly":    4500, "yearly":   36900, "provider": "paddle"},
+    "TR":  {"currency": "TRY",  "monthly":    5500, "yearly":   44900, "provider": "paddle"},
+    "ZA":  {"currency": "ZAR",  "monthly":    4500, "yearly":   36900, "provider": "paddle"},
+    "KR":  {"currency": "KRW",  "monthly":    7500, "yearly":   62000, "provider": "paddle"},
+    "PL":  {"currency": "PLN",  "monthly":    1600, "yearly":   13000, "provider": "paddle"},
+    "PK":  {"currency": "PKR",  "monthly":     499, "yearly":    3999, "provider": "paddle"},
+    "BD":  {"currency": "BDT",  "monthly":     150, "yearly":    1199, "provider": "paddle"},
+    "ID":  {"currency": "IDR",  "monthly":   25000, "yearly":  199000, "provider": "paddle"},
+    "NG":  {"currency": "NGN",  "monthly":    1500, "yearly":   11999, "provider": "paddle"},
+    "VN":  {"currency": "VND",  "monthly":   35000, "yearly":  279000, "provider": "paddle"},
+    "PH":  {"currency": "PHP",  "monthly":    8500, "yearly":   69900, "provider": "paddle"},
+}
+
+# Default fallback (VPN / unknown country) — USD
+_DEFAULT_PRICING = {"currency": "USD", "monthly": 900, "yearly": 7900, "provider": "paddle"}
+
+
+def _format_amount(amount: int, currency: str) -> str:
+    """Human-readable price string."""
+    symbols = {
+        "INR": "₹", "USD": "$", "GBP": "£", "EUR": "€", "AUD": "A$",
+        "CAD": "C$", "SGD": "S$", "AED": "AED ", "JPY": "¥",
+        "BRL": "R$", "MXN": "MXN ", "TRY": "₺", "ZAR": "R",
+        "KRW": "₩", "PLN": "zł", "PKR": "₨", "BDT": "৳",
+        "IDR": "Rp", "NGN": "₦", "VND": "₫", "PHP": "₱",
+    }
+    sym = symbols.get(currency, currency + " ")
+    if currency in _ZERO_DECIMAL:
+        return f"{sym}{amount:,}"
+    return f"{sym}{amount / 100:,.0f}"
+
+
+def get_pricing_for_country(country_code: str, is_vpn: bool = False) -> dict:
+    """Return pricing dict for a country. Falls back to USD if VPN or unknown."""
+    if is_vpn or not country_code:
+        pricing = _DEFAULT_PRICING.copy()
+        pricing["is_vpn"] = True
+        pricing["country_code"] = ""
+    else:
+        pricing = COUNTRY_PRICING.get(country_code.upper(), _DEFAULT_PRICING).copy()
+        pricing["is_vpn"] = False
+        pricing["country_code"] = country_code.upper()
+
+    cur = pricing["currency"]
+    pricing["monthly_display"] = _format_amount(pricing["monthly"], cur)
+    pricing["yearly_display"] = _format_amount(pricing["yearly"], cur)
+
+    # Strikethrough: monthly × 12
+    monthly_face = pricing["monthly"]
+    strike_raw = monthly_face * 12
+    pricing["yearly_strike_display"] = _format_amount(strike_raw, cur)
+
+    savings_raw = strike_raw - pricing["yearly"]
+    pricing["yearly_savings_display"] = _format_amount(savings_raw, cur)
+
+    return pricing
+
+
+async def geolocate_ip(ip: str) -> dict:
+    """
+    Returns country_code, city, region, is_vpn.
+    Uses ip-api.com free tier — includes proxy/hosting flags.
+    Returns {} on failure.
+    """
+    if not ip or ip in ("127.0.0.1", "::1", "localhost", "unknown"):
+        return {}
+    client = httpx.AsyncClient()
+    try:
+        resp = await client.get(
+            f"http://ip-api.com/json/{ip}?fields=status,countryCode,city,regionName,proxy,hosting",
+            timeout=3.0,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("status") == "success":
+                is_vpn = bool(data.get("proxy") or data.get("hosting"))
+                return {
+                    "country_code": data.get("countryCode", ""),
+                    "city": data.get("city", ""),
+                    "region": data.get("regionName", ""),
+                    "is_vpn": is_vpn,
+                }
+    except Exception:
+        pass
+    finally:
+        await client.aclose()
+    return {}

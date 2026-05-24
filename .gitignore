@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# Virtual env
+venv/
+.venv/
+
+# Environment & secrets — NEVER commit these
+.env
+.env.*
+keys/private.pem
+keys/public.pem
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Dev/test scripts — not needed in production
+clear_db.py
+reset_test_data.py
+seed_fake_stats.py
+send_test_emails.py
+loadtest.js
+email_templates_preview.html
+wordmark.png
+wordmark_b64.txt
+orieon_wordmark.png
+render.yaml
+
