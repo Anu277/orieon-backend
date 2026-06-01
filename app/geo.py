@@ -6,7 +6,14 @@ from fastapi import Request
 
 
 def get_client_ip(request: Request) -> str:
-    """Return the real client IP, reading X-Forwarded-For first (GCP Cloud Run sets this)."""
+    """Return the real client IP.
+    Priority: CF-Connecting-IP (Cloudflare proxy) → X-Forwarded-For → direct host.
+    api.orieon.in is Cloudflare-proxied so GCP sees CF's edge IP in XFF; the real
+    user IP is only in CF-Connecting-IP.
+    """
+    cf_ip = request.headers.get("CF-Connecting-IP", "").strip()
+    if cf_ip:
+        return cf_ip
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
         return forwarded.split(",")[0].strip()
