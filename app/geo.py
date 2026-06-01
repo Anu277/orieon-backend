@@ -2,6 +2,15 @@
 
 import httpx
 from typing import Optional
+from fastapi import Request
+
+
+def get_client_ip(request: Request) -> str:
+    """Return the real client IP, reading X-Forwarded-For first (GCP Cloud Run sets this)."""
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else ""
 
 # ── In-memory plans cache ─────────────────────────────────────────────────────
 # Built from DB (India INR) + Paddle API (international prices)
@@ -205,29 +214,46 @@ def get_pricing_for_country(country_code: str, is_vpn: bool = False) -> dict:
 async def geolocate_ip(ip: str) -> dict:
     """
     Returns country_code, city, region, is_vpn.
-    Uses ip-api.com free tier — includes proxy/hosting flags.
+    Primary: ip-api.com (includes VPN/proxy flags).
+    Fallback: ipinfo.io (no VPN detection but reliable from GCP).
     Returns {} on failure.
     """
     if not ip or ip in ("127.0.0.1", "::1", "localhost", "unknown"):
         return {}
-    client = httpx.AsyncClient()
-    try:
-        resp = await client.get(
-            f"http://ip-api.com/json/{ip}?fields=status,countryCode,city,regionName,proxy,hosting",
-            timeout=3.0,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if data.get("status") == "success":
-                is_vpn = bool(data.get("proxy") or data.get("hosting"))
-                return {
-                    "country_code": data.get("countryCode", ""),
-                    "city": data.get("city", ""),
-                    "region": data.get("regionName", ""),
-                    "is_vpn": is_vpn,
-                }
-    except Exception:
-        pass
-    finally:
-        await client.aclose()
+
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        # Primary: ip-api.com
+        try:
+            resp = await client.get(
+                f"http://ip-api.com/json/{ip}?fields=status,countryCode,city,regionName,proxy,hosting",
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("status") == "success":
+                    is_vpn = bool(data.get("proxy") or data.get("hosting"))
+                    return {
+                        "country_code": data.get("countryCode", ""),
+                        "city": data.get("city", ""),
+                        "region": data.get("regionName", ""),
+                        "is_vpn": is_vpn,
+                    }
+        except Exception:
+            pass
+
+        # Fallback: ipinfo.io (free, reliable from GCP, no VPN detection)
+        try:
+            resp = await client.get(f"https://ipinfo.io/{ip}/json")
+            if resp.status_code == 200:
+                data = resp.json()
+                country = data.get("country", "")
+                if country:
+                    return {
+                        "country_code": country,
+                        "city": data.get("city", ""),
+                        "region": data.get("region", ""),
+                        "is_vpn": False,
+                    }
+        except Exception:
+            pass
+
     return {}

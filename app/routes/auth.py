@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth_utils import hash_password, verify_password
 from ..config import settings as app_settings
 from ..database import get_db
-from ..geo import geolocate_ip
+from ..geo import geolocate_ip, get_client_ip
 from ..security import log_security_alert
 from ..deps import get_current_user, get_free_trial_months, get_max_devices, get_max_trial_devices, get_setting, require_app_client
 from ..email_service import send_verification_email, send_password_reset_email, send_password_reset_link, send_new_device_email
@@ -113,7 +113,7 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
         raise HTTPException(422, "Password must contain at least one symbol (!@#$%^&*...)")
 
     # Create user
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
     geo = await geolocate_ip(ip)
 
     verification_code = "".join(secrets.choice(string.digits) for _ in range(app_settings.VERIFICATION_CODE_LENGTH))
@@ -302,7 +302,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
 
     if not verify_password(body.password, user.password_hash):
         import asyncio
-        ip = request.client.host if request.client else ""
+        ip = get_client_ip(request)
         asyncio.create_task(log_security_alert(
             alert_type="brute_force",
             severity="medium",
@@ -327,7 +327,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     if device and device.is_blocked:
         raise HTTPException(403, "This device has been blocked. Contact support.")
 
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
 
     is_new_device = device is None
     # Always fetch device count once — reused below to avoid duplicate query
@@ -511,7 +511,7 @@ class WebLoginRequest(BaseModel):
 async def web_login(body: WebLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Web dashboard login — validates credentials only, no device registration."""
     from ..security import rate_store
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
     email_key = f"login-email:{body.email.lower()}"
     allowed, retry_after = rate_store.check(email_key, 5, 300)
     if not allowed:
@@ -539,7 +539,7 @@ async def web_login(body: WebLoginRequest, request: Request, db: AsyncSession = 
 @router.post("/verify-email")
 async def verify_email(body: VerifyEmailRequest, request: Request, db: AsyncSession = Depends(get_db)):
     from ..security import rate_store
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
 
     # Per-email rate limit (configurable via env)
     email_key = f"verify:{body.email.lower()}"
@@ -606,7 +606,7 @@ class ResendVerificationRequest(BaseModel):
 @router.post("/resend-verification")
 async def resend_verification(body: ResendVerificationRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Resend verification code to an unverified email."""
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
     email = body.email.lower().strip()
 
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
@@ -716,7 +716,7 @@ async def reset_password(
     body: ResetPasswordRequest, request: Request, db: AsyncSession = Depends(get_db)
 ):
     from ..security import rate_store
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
 
     # Per-token rate limit
     reset_key = f"reset:{body.token[:16]}"

@@ -21,7 +21,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, require_app_client
 from ..email_service import send_license_key_email
-from ..geo import geolocate_ip, get_pricing_for_country
+from ..geo import geolocate_ip, get_pricing_for_country, get_client_ip
 from ..license_utils import sign_license
 from ..models import ActivationCode, CheckoutToken, Device, License, Payment, Plan, User
 from ..security import log_security_alert
@@ -62,10 +62,7 @@ def generate_activation_code() -> str:
 
 
 def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    return get_client_ip(request)
 
 
 def _format_amount_display(amount: int, currency: str) -> str:
