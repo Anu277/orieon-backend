@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..database import get_db
+from ..geo import get_client_ip
 from ..models import Device, Notification, Review
 from ..security import log_security_alert
 
@@ -23,6 +24,7 @@ EMAIL_RE = re.compile(r'^[^@\s]{1,64}@[^@\s]{1,255}$')
 
 class FeedbackRequest(BaseModel):
     device_id: str
+    name: str = ""
     email: str = ""
     rating: int
     review: str
@@ -38,13 +40,18 @@ class FeedbackRequest(BaseModel):
             raise ValueError('Invalid device ID format')
         return v
 
+    @field_validator('name')
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return v.strip()[:80]
+
     @field_validator('email')
     @classmethod
     def validate_email(cls, v: str) -> str:
         v = v.strip()
         if v and not EMAIL_RE.match(v):
             raise ValueError('Invalid email format')
-        return v[:320]  # RFC max email length
+        return v[:320]
 
     @field_validator('review')
     @classmethod
@@ -86,7 +93,7 @@ async def submit_feedback(
         raise HTTPException(400, "Invalid timestamp format")
 
     now = datetime.now(timezone.utc)
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
     age_seconds = abs((now - client_time).total_seconds())
     if age_seconds > settings.REVIEW_MAX_AGE_SECONDS:
         import asyncio
@@ -100,24 +107,60 @@ async def submit_feedback(
         ))
         raise HTTPException(403, "Request expired")
 
-    # 3. Signature check skipped — rate limiting + timestamp window + 1-per-device DB check is sufficient
+    # 3. Rate limits: per-IP (3/day) AND per-device (3/day)
+    from ..security import rate_store
+    ip_rl_key = f"feedback-submit:{ip}"
+    ip_allowed, ip_retry = rate_store.check(ip_rl_key, 3, 86400)
+    if not ip_allowed:
+        raise HTTPException(429, f"Too many review submissions. Please wait {ip_retry} seconds.")
 
-    # 4. Check if this device already submitted a review (1 per device, ever)
-    existing = await db.execute(
+    device_rl_key = f"feedback-device:{body.device_id}"
+    dev_allowed, dev_retry = rate_store.check(device_rl_key, 3, 86400)
+    if not dev_allowed:
+        raise HTTPException(429, f"Too many review submissions from this device. Please wait {dev_retry} seconds.")
+
+    # 4. Upsert — update existing review if present, insert if new (only 1 review per device stored)
+    existing_result = await db.execute(
         select(Review).where(Review.device_id == body.device_id)
     )
-    if existing.scalar_one_or_none() is not None:
-        raise HTTPException(409, "Review already submitted from this device")
+    existing_review = existing_result.scalar_one_or_none()
 
-    # 5. Store the review (sanitize text fields — strip HTML tags)
+    # 5. Profanity / hate-speech check on review text
     import html
+    _check_text = body.review.strip()
+    try:
+        import valx
+        if valx.detect_hate_speech(_check_text)[0] != "No Hate and Offensive Speech":
+            raise HTTPException(422, "junk_message")
+        if valx.detect_profanity(_check_text):
+            raise HTTPException(422, "junk_message")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+    try:
+        import os as _os
+        from better_profanity import profanity as _prof
+        _prof.load_censor_words()
+        _extra = _os.path.join(_os.path.dirname(__file__), "..", "static", "extra_profanity.txt")
+        if _os.path.exists(_extra):
+            _prof.add_censor_words(open(_extra, encoding="utf-8").read().splitlines())
+        if _prof.contains_profanity(_check_text):
+            raise HTTPException(422, "junk_message")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    # 6. Store the review (sanitize text fields — strip HTML tags)
     safe_review = html.escape(body.review.strip())
     safe_feedback = html.escape(body.feedback.strip()) if body.feedback else ""
     safe_email = html.escape(body.email.strip()) if body.email else ""
+    safe_name = html.escape(body.name.strip()) if body.name else ""
 
-    # Lookup user_id + name from device
+    # Lookup user_id + name from device (app users); website users have web- prefix
     user_id_for_review = None
-    user_name_for_review = ""
+    user_name_for_review = safe_name  # use provided name first
     device_result2 = await db.execute(select(Device).where(Device.hardware_id == body.device_id))
     d2 = device_result2.scalar_one_or_none()
     if d2 and d2.user_id:
@@ -125,42 +168,47 @@ async def submit_feedback(
         u2 = await db.get(UserModel, d2.user_id)
         if u2:
             user_id_for_review = u2.id
-            user_name_for_review = u2.name
+            if not user_name_for_review:
+                user_name_for_review = u2.name
 
-    review = Review(
-        device_id=body.device_id,
-        user_id=user_id_for_review,
-        name=user_name_for_review,
-        email=safe_email,
-        rating=body.rating,
-        review=safe_review,
-        feedback=safe_feedback,
-        client_timestamp=client_time,
-        ip_address=request.client.host if request.client else "",
-    )
-    db.add(review)
+    if existing_review:
+        existing_review.name = user_name_for_review
+        existing_review.email = safe_email
+        existing_review.rating = body.rating
+        existing_review.review = safe_review
+        existing_review.feedback = safe_feedback
+        existing_review.client_timestamp = client_time
+        existing_review.ip_address = ip
+        existing_review.created_at = datetime.now(timezone.utc)
+    else:
+        db.add(Review(
+            device_id=body.device_id,
+            user_id=user_id_for_review,
+            name=user_name_for_review,
+            email=safe_email,
+            rating=body.rating,
+            review=safe_review,
+            feedback=safe_feedback,
+            client_timestamp=client_time,
+            ip_address=ip,
+        ))
 
-    # Send a "Thank you" notification to this user's device
-    device_result = await db.execute(
-        select(Device).where(Device.hardware_id == body.device_id)
-    )
-    device_row = device_result.scalar_one_or_none()
-    if device_row and device_row.user_id:
+    # Send thank-you notification — reuse device lookup from above (d2)
+    if d2 and d2.user_id:
         from datetime import timedelta
         # Get user's personality for the right tone
         from ..models import User as UserModel
         from ..personality import get_msg
-        user_for_notif = await db.get(UserModel, device_row.user_id)
+        user_for_notif = await db.get(UserModel, d2.user_id)
         p = user_for_notif.personality if user_for_notif else 'friendly'
-        thank_notif = Notification(
+        db.add(Notification(
             title=get_msg(p, "review_thanks_title"),
             message=get_msg(p, "review_thanks_body", {"rating": str(body.rating)}),
             type="info",
             target="specific_user",
-            target_user_id=device_row.user_id,
+            target_user_id=d2.user_id,
             expires_at=datetime.now(timezone.utc) + timedelta(days=30),
-        )
-        db.add(thank_notif)
+        ))
 
     await db.commit()
 
@@ -177,14 +225,14 @@ async def get_reviews(
     per_page: int = 6,
     db: AsyncSession = Depends(get_db),
 ):
-    """Public endpoint — returns reviews from pro users only, paginated."""
+    """Public endpoint — returns reviews from pro users or website submissions (web- device), paginated."""
     from ..models import License
-    from sqlalchemy import func, and_
+    from sqlalchemy import func, and_, or_
 
     per_page = min(per_page, 20)
     offset = (page - 1) * per_page
 
-    # Only show reviews where the user has/had a pro license
+    # Show: pro license users OR website submissions (device_id starts with 'web-')
     pro_user_subq = (
         select(License.user_id)
         .where(License.tier != "free_trial", License.is_revoked == False)
@@ -193,8 +241,12 @@ async def get_reviews(
     )
 
     base_where = and_(
-        Review.user_id.in_(pro_user_subq),
+        or_(
+            Review.user_id.in_(pro_user_subq),
+            Review.device_id.like("web-%"),
+        ),
         Review.review != "",
+        Review.rating >= 4,  # only 4-5 star reviews shown publicly
     )
 
     total_result = await db.execute(select(func.count()).select_from(Review).where(base_where))
@@ -236,7 +288,7 @@ async def review_status(device_id: str, request: Request, db: AsyncSession = Dep
 
     # Per-IP rate limit: 10 requests per minute (prevents enumeration)
     from ..security import rate_store
-    ip = request.client.host if request.client else "unknown"
+    ip = get_client_ip(request) or "unknown"
     ip_key = f"ip:{ip}:/api/feedback/status"
     allowed, retry_after = rate_store.check(ip_key, 10, 60)
     if not allowed:
@@ -246,5 +298,7 @@ async def review_status(device_id: str, request: Request, db: AsyncSession = Dep
         select(Review).where(Review.device_id == device_id)
     )
     review = existing.scalar_one_or_none()
-    # Only return boolean — no rating or other data (prevents info disclosure)
-    return {"reviewed": review is not None}
+    return {
+        "reviewed": review is not None,
+        "rating": review.rating if review else None,
+    }
