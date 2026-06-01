@@ -736,7 +736,7 @@ async def get_plans(request: Request):
     from fastapi.responses import JSONResponse
     return JSONResponse(
         content=pricing,
-        headers={"Cache-Control": "public, max-age=60, stale-while-revalidate=30"},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
