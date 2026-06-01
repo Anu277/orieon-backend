@@ -736,7 +736,11 @@ async def get_plans(request: Request):
     from fastapi.responses import JSONResponse
     return JSONResponse(
         content=pricing,
-        headers={"Cache-Control": "private, no-store"},
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Debug-CF-Country": cf_country or "MISSING",
+            "X-Debug-Country-Used": country_code or "NONE",
+        },
     )
 
 
