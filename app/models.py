@@ -64,11 +64,36 @@ class Device(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     hardware_id = Column(String(64), nullable=False, index=True)
     device_name = Column(String(100), default="")
-    bios_serial = Column(String(100), default="")
-    os_machine_guid = Column(String(100), default="")
+
+    # ── Hardware Fingerprinting (Smart Device Identification) ──
+    # Core identifiers for device fingerprinting (stable, don't change on repairs)
+    system_uuid = Column(String(100), default="")  # DMI UUID from BIOS
+    bios_serial = Column(String(100), default="")  # BIOS/UEFI serial number
+    motherboard_serial = Column(String(100), default="")  # Physical motherboard serial
+    cpu_id = Column(String(100), default="")  # Processor CPUID
+    tpm_ek_hash = Column(String(256), nullable=True)  # TPM endorsement key hash (optional)
+
+    # Fingerprint hash (SHA256 of stable identifiers)
+    device_fingerprint = Column(String(64), default="")  # SHA256(uuid + bios + mb + cpu)
+    fingerprint_verified = Column(Boolean, default=False)  # Is fingerprint HMAC verified?
+    fingerprint_verified_at = Column(DateTime(timezone=True), nullable=True)  # When verified
+
+    # Component tracking (store all IDs for smart matching)
+    fingerprint_components = Column(JSONB, nullable=True)  # JSON: {system_uuid, bios_serial, motherboard_serial, cpu_id, tpm_ek_hash}
+
+    # ── Hardware ID Security ──
+    # HMAC signature to prove device ownership
+    hardware_id_signature = Column(String(128), default="")  # HMAC-SHA256 of hardware_id + timestamp
+    hw_signature_timestamp = Column(DateTime(timezone=True), nullable=True)  # When signature was created
+    hw_signature_verified = Column(Boolean, default=False)  # Is signature HMAC verified?
+
+    # ── Device Information (System Specs) ──
+    os_machine_guid = Column(String(100), default="")  # Windows Machine GUID
     cpu_model = Column(String(200), default="")
     gpu_name = Column(String(200), default="")
     ram_mb = Column(Integer, default=0)
+
+    # ── Tracking ──
     registered_at = Column(DateTime(timezone=True), default=utcnow)
     last_seen = Column(DateTime(timezone=True), default=utcnow)
     last_ip = Column(String(45), default="")
@@ -187,18 +212,13 @@ class BenchmarkResult(Base):
     __table_args__ = (UniqueConstraint("hardware_id", name="uq_benchmark_hardware_id"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
-    hardware_id = Column(String(64), nullable=False, index=True)
-    cpu_model = Column(String(200), default="")
-    gpu_name = Column(String(200), default="")
-    gpu_vram_mb = Column(Integer, default=0)
-    ram_mb = Column(Integer, default=0)
-    device_manufacturer = Column(String(200), default="")
-    device_model = Column(String(200), default="")
-    whisper_small_rtf = Column(Float, nullable=True)
-    whisper_medium_rtf = Column(Float, nullable=True)
-    llm_tokens_per_sec = Column(Float, nullable=True)
-    translate_sentences_per_sec = Column(Float, nullable=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)   # admin lookup + FK
+    hardware_id = Column(String(64), nullable=False, index=True)                  # unique upsert key
+    whisper_small_rtf = Column(Float, nullable=True)                             # "is this run better?" comparison key
+    # All other benchmark fields are store-only (never filtered/sorted) — kept as one JSON blob.
+    # Shape: { cpu_model, gpu_name, gpu_vram_mb, ram_mb, device_manufacturer, device_model,
+    #          whisper_medium_rtf, llm_tokens_per_sec, translate_sentences_per_sec }
+    results = Column(JSONB, nullable=True)
     benchmark_date = Column(DateTime(timezone=True), default=utcnow)
 
 

@@ -246,7 +246,6 @@ async def get_reviews(
             Review.device_id.like("web-%"),
         ),
         Review.review != "",
-        Review.rating >= 4,  # only 4-5 star reviews shown publicly
     )
 
     total_result = await db.execute(select(func.count()).select_from(Review).where(base_where))

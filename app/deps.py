@@ -37,7 +37,8 @@ async def require_admin(
 ):
     """Verify admin access via session token. Login endpoint is exempt (handled separately).
     Updates last_activity on valid session. Logs failed attempts."""
-    ip = request.client.host if request.client else ""
+    from .geo import get_client_ip
+    ip = get_client_ip(request)  # Use proper IP detection (respects CF-Connecting-IP, XFF)
 
     # Login endpoint doesn't need a session token (it creates one)
     if request.url.path == "/api/admin/login":
@@ -45,7 +46,9 @@ async def require_admin(
         return
 
     # In test/dev environment, localhost requests bypass auth entirely — no alerts fired
+    # ONLY allow if DEPLOYMENT_ENV is explicitly set to "test" (must be changed from default "prod")
     if settings.DEPLOYMENT_ENV == "test" and ip in ("127.0.0.1", "::1", "localhost"):
+        logger.info(f"Admin localhost bypass active (DEPLOYMENT_ENV=test). Real IP: {ip}")
         request.state.admin_session_id = "dev"
         return
 

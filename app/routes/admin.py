@@ -963,6 +963,46 @@ async def delete_notification(notification_id: str, db: AsyncSession = Depends(g
     return {"ok": True}
 
 
+@router.get("/users/{user_id}/benchmark")
+async def get_user_benchmark(user_id: str, db: AsyncSession = Depends(get_db)):
+    """Get benchmark results for a specific user."""
+    from ..models import BenchmarkResult, Device
+    # Find all devices for this user
+    dev_result = await db.execute(select(Device).where(Device.user_id == user_id))
+    devices = dev_result.scalars().all()
+    hw_ids = [d.hardware_id for d in devices if d.hardware_id]
+    if not hw_ids:
+        return {"benchmarks": []}
+
+    bench_result = await db.execute(
+        select(BenchmarkResult)
+        .where(BenchmarkResult.hardware_id.in_(hw_ids))
+        .order_by(BenchmarkResult.benchmark_date.desc())
+    )
+    benchmarks = bench_result.scalars().all()
+    out = []
+    for b in benchmarks:
+        r = b.results or {}
+        out.append({
+            "hardware_id": b.hardware_id[:12] + "...",
+            "cpu_model": r.get("cpu_model", ""),
+            "gpu_name": r.get("gpu_name", ""),
+            "gpu_vram_mb": r.get("gpu_vram_mb", 0),
+            "ram_mb": r.get("ram_mb", 0),
+            "device_model": r.get("device_model", ""),
+            "whisper_small_rtf": b.whisper_small_rtf,
+            "whisper_small_cpu_rtf": r.get("whisper_small_cpu_rtf"),
+            "whisper_small_gpu_rtf": r.get("whisper_small_gpu_rtf"),
+            "whisper_large_cpu_rtf": r.get("whisper_large_cpu_rtf"),
+            "whisper_large_gpu_rtf": r.get("whisper_large_gpu_rtf"),
+            "whisper_medium_rtf": r.get("whisper_medium_rtf"),
+            "llm_tokens_per_sec": r.get("llm_tokens_per_sec"),
+            "translate_sentences_per_sec": r.get("translate_sentences_per_sec"),
+            "benchmark_date": b.benchmark_date.isoformat() if b.benchmark_date else None,
+        })
+    return {"benchmarks": out}
+
+
 @router.get("/users")
 async def list_users(
     page: int = Query(1, ge=1),
@@ -1026,6 +1066,7 @@ async def list_users(
                 "created_at": u.created_at.isoformat() if u.created_at else None,
                 "license_tier": lic.tier if lic else None,
                 "license_expires": lic.expires_at.isoformat() if lic else None,
+                "license_days_left": max(0, (lic.expires_at.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days) if lic and lic.expires_at else None,
                 "devices_count": dev_count,
             }
         )
@@ -1551,18 +1592,30 @@ async def get_devices(
     devices = result.scalars().all()
 
     now = datetime.now(timezone.utc)
-    device_list = []
-    for d in devices:
-        # Find active license for this device
-        lic_result = await db.execute(
+
+    # Batch-fetch the best active license per user (account-level, premium over free_trial).
+    # Avoids one query per device when a user has several devices.
+    from sqlalchemy import case as sa_case
+    user_ids = list({d.user_id for d in devices})
+    best_lic_by_user: dict = {}
+    if user_ids:
+        lic_rows = await db.execute(
             select(License).where(
-                License.user_id == d.user_id,
-                License.hardware_id == d.hardware_id,
+                License.user_id.in_(user_ids),
                 License.is_revoked == False,
                 License.expires_at > now,
-            ).order_by(License.expires_at.desc()).limit(1)
+            ).order_by(
+                sa_case((License.tier != "free_trial", 0), else_=1),
+                License.expires_at.desc(),
+            )
         )
-        active_lic = lic_result.scalar_one_or_none()
+        for lic in lic_rows.scalars().all():
+            # First seen per user wins (ordering already puts the best license first)
+            best_lic_by_user.setdefault(lic.user_id, lic)
+
+    device_list = []
+    for d in devices:
+        active_lic = best_lic_by_user.get(d.user_id)
 
         # Get user email
         user = await db.get(User, d.user_id)

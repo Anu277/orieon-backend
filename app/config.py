@@ -3,7 +3,9 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     # Environment: "prod" or "test"
-    DEPLOYMENT_ENV: str = "test"
+    # WARNING: Only set to "test" during development/CI. Production MUST be "prod".
+    # Setting to "test" disables admin auth on localhost (security risk if accidentally deployed)
+    DEPLOYMENT_ENV: str = "prod"
 
     # Database -switched based on DEPLOYMENT_ENV
     DATABASE_URL_PROD: str = ""
@@ -18,8 +20,23 @@ class Settings(BaseSettings):
     # JWT / License signing — required in all environments, same keys everywhere
     RSA_PRIVATE_KEY: str = ""
     RSA_PUBLIC_KEY: str = ""
+    # AES-256 key (64 hex chars) for decrypting whisper model .enc files.
+    # Released to licensed clients via POST /api/auth/models/key. Same key the
+    # `orieon encrypt-model` tool used to encrypt the models hosted on R2.
+    MODEL_AES_KEY: str = ""
     SESSION_SECRET: str = "change-me-in-production"
     SESSION_TOKEN_EXPIRE_HOURS: int = 24 * 30  # 30 days
+
+    # Device fingerprinting HMAC key — used to sign hardware_id for device ownership verification
+    # MUST be set in production .env, different from other keys
+    HMAC_DEVICE_KEY: str = "change-me-device-hmac-key"
+
+    # Cloudflare cache purge credentials — for purging /api/plans cache when pricing changes
+    # Zone ID = account's zone ID for api.orieon.in
+    # Purge Token = API token with cache purge permission (create in Cloudflare dashboard)
+    # MUST be kept secret in .env, never commit to git
+    CLOUDFLARE_ZONE_ID: str = ""
+    CLOUDFLARE_PURGE_TOKEN: str = ""
 
     # Backend public URL (used in email links + checkout redirect)
     BACKEND_URL: str = "https://api.orieon.in"

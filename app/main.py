@@ -106,9 +106,6 @@ async def lifespan(app: FastAPI):
                 for stmt in [
                     "ALTER TABLE plans ADD COLUMN IF NOT EXISTS free_trial_days INTEGER NOT NULL DEFAULT 7",
                     "ALTER TABLE plans ADD COLUMN IF NOT EXISTS free_features TEXT NOT NULL DEFAULT ''",
-                    "ALTER TABLE benchmark_results ADD COLUMN IF NOT EXISTS device_manufacturer VARCHAR(200) NOT NULL DEFAULT ''",
-                    "ALTER TABLE benchmark_results ADD COLUMN IF NOT EXISTS device_model VARCHAR(200) NOT NULL DEFAULT ''",
-                    "ALTER TABLE benchmark_results ADD COLUMN IF NOT EXISTS translate_sentences_per_sec FLOAT",
                     # Remove duplicates (keep best RTF per device) before adding unique constraint
                     """DELETE FROM benchmark_results WHERE id NOT IN (
                         SELECT DISTINCT ON (hardware_id) id FROM benchmark_results
@@ -116,6 +113,42 @@ async def lifespan(app: FastAPI):
                     )""",
                     # One row per device enforced at DB level — idempotent
                     "CREATE UNIQUE INDEX IF NOT EXISTS uq_benchmark_hardware_id ON benchmark_results (hardware_id)",
+                    # ── Collapse store-only benchmark columns into a single JSONB `results` blob ──
+                    # (cpu/gpu/ram/device/other RTFs are never filtered — only whisper_small_rtf stays a column)
+                    "ALTER TABLE benchmark_results ADD COLUMN IF NOT EXISTS results JSONB",
+                    # Backfill + drop wrapped in a DO block with dynamic SQL so the column references
+                    # are only evaluated WHEN the old columns still exist (idempotent across restarts).
+                    """DO $$
+                    BEGIN
+                        IF EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_name='benchmark_results' AND column_name='cpu_model'
+                        ) THEN
+                            EXECUTE $sql$
+                                UPDATE benchmark_results SET results = jsonb_build_object(
+                                    'cpu_model', COALESCE(cpu_model, ''),
+                                    'gpu_name', COALESCE(gpu_name, ''),
+                                    'gpu_vram_mb', COALESCE(gpu_vram_mb, 0),
+                                    'ram_mb', COALESCE(ram_mb, 0),
+                                    'device_manufacturer', COALESCE(device_manufacturer, ''),
+                                    'device_model', COALESCE(device_model, ''),
+                                    'whisper_medium_rtf', whisper_medium_rtf,
+                                    'llm_tokens_per_sec', llm_tokens_per_sec,
+                                    'translate_sentences_per_sec', translate_sentences_per_sec
+                                ) WHERE results IS NULL
+                            $sql$;
+                            ALTER TABLE benchmark_results
+                                DROP COLUMN IF EXISTS cpu_model,
+                                DROP COLUMN IF EXISTS gpu_name,
+                                DROP COLUMN IF EXISTS gpu_vram_mb,
+                                DROP COLUMN IF EXISTS ram_mb,
+                                DROP COLUMN IF EXISTS device_manufacturer,
+                                DROP COLUMN IF EXISTS device_model,
+                                DROP COLUMN IF EXISTS whisper_medium_rtf,
+                                DROP COLUMN IF EXISTS llm_tokens_per_sec,
+                                DROP COLUMN IF EXISTS translate_sentences_per_sec;
+                        END IF;
+                    END $$;""",
                 ]:
                     await conn.execute(text(stmt))
                 # Backfill features on existing plans if blank

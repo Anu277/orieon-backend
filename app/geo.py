@@ -5,21 +5,24 @@ import logging
 import httpx
 from typing import Optional
 from fastapi import Request
+from .config import settings
 
 logger = logging.getLogger("orieon.geo")
 
-_CF_ZONE_ID = "1111ba1e2ece98135af005aec65a1e20"
-_CF_PURGE_TOKEN = "cfut_Rdcesj43ROofEHNUqtCAVgraHvzb5jbgYJCku9Dk6277c1c9"
 _PLANS_URL = "https://api.orieon.in/api/plans"
 
 
 async def purge_plans_cache() -> None:
     """Purge Cloudflare edge cache for /api/plans (all country variants)."""
+    if not settings.CLOUDFLARE_ZONE_ID or not settings.CLOUDFLARE_PURGE_TOKEN:
+        logger.warning("[cf-purge] Cloudflare credentials not configured, skipping cache purge")
+        return
+
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
-                f"https://api.cloudflare.com/client/v4/zones/{_CF_ZONE_ID}/purge_cache",
-                headers={"Authorization": f"Bearer {_CF_PURGE_TOKEN}", "Content-Type": "application/json"},
+                f"https://api.cloudflare.com/client/v4/zones/{settings.CLOUDFLARE_ZONE_ID}/purge_cache",
+                headers={"Authorization": f"Bearer {settings.CLOUDFLARE_PURGE_TOKEN}", "Content-Type": "application/json"},
                 json={"files": [_PLANS_URL]},
             )
             if resp.status_code == 200 and resp.json().get("success"):

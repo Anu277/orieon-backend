@@ -195,6 +195,14 @@ async def _activate_license(
     device = dev_result.scalar_one_or_none()
     hardware_id = device.hardware_id if device else ""
 
+    # Revoke any existing free_trial licenses for this user — they now have a paid plan
+    from sqlalchemy import update as sa_update
+    await db.execute(
+        sa_update(License)
+        .where(License.user_id == user.id, License.tier == "free_trial", License.is_revoked == False)
+        .values(is_revoked=True)
+    )
+
     license_key = sign_license(str(user.id), hardware_id, plan["tier"], expires_at)
     lic = License(
         user_id=user.id, license_key=license_key, tier=plan["tier"],

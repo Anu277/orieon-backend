@@ -74,8 +74,12 @@ class BenchmarkResults(BaseModel):
     ram_mb: int = 0
     device_manufacturer: str = ""
     device_model: str = ""
-    whisper_small_rtf: float | None = None
-    whisper_medium_rtf: float | None = None
+    whisper_small_rtf: float | None = None          # best small RTF (gpu, else cpu) — upsert comparison key
+    whisper_small_cpu_rtf: float | None = None
+    whisper_small_gpu_rtf: float | None = None
+    whisper_large_cpu_rtf: float | None = None
+    whisper_large_gpu_rtf: float | None = None
+    whisper_medium_rtf: float | None = None         # legacy/unused by current bench, kept for back-compat
     llm_tokens_per_sec: float | None = None
     translate_sentences_per_sec: float | None = None
 
@@ -361,7 +365,30 @@ async def submit_benchmark(
     if not allowed:
         raise HTTPException(429, f"Benchmark already recorded today. Retry after {retry_after}s.")
 
+    # Comparison key = best small RTF. Prefer the explicit field; else derive from gpu/cpu
+    # so older/newer clients that only send the per-device RTFs still populate it.
     new_rtf = body.results.whisper_small_rtf
+    if new_rtf is None:
+        candidates = [r for r in (body.results.whisper_small_gpu_rtf,
+                                  body.results.whisper_small_cpu_rtf) if r is not None]
+        new_rtf = min(candidates) if candidates else None
+
+    # All store-only fields collapse into one JSON blob (never queried/filtered individually)
+    results_json = {
+        "cpu_model": body.results.cpu_model,
+        "gpu_name": body.results.gpu_name,
+        "gpu_vram_mb": body.results.gpu_vram_mb,
+        "ram_mb": body.results.ram_mb,
+        "device_manufacturer": body.results.device_manufacturer,
+        "device_model": body.results.device_model,
+        "whisper_small_cpu_rtf": body.results.whisper_small_cpu_rtf,
+        "whisper_small_gpu_rtf": body.results.whisper_small_gpu_rtf,
+        "whisper_large_cpu_rtf": body.results.whisper_large_cpu_rtf,
+        "whisper_large_gpu_rtf": body.results.whisper_large_gpu_rtf,
+        "whisper_medium_rtf": body.results.whisper_medium_rtf,
+        "llm_tokens_per_sec": body.results.llm_tokens_per_sec,
+        "translate_sentences_per_sec": body.results.translate_sentences_per_sec,
+    }
 
     # Atomic upsert: INSERT ... ON CONFLICT (hardware_id) DO UPDATE only if new RTF is better.
     # The WHERE clause on DO UPDATE means if existing RTF is already lower, nothing is written —
@@ -371,31 +398,15 @@ async def submit_benchmark(
         .values(
             user_id=body.user_id or None,
             hardware_id=body.hardware_id,
-            cpu_model=body.results.cpu_model,
-            gpu_name=body.results.gpu_name,
-            gpu_vram_mb=body.results.gpu_vram_mb,
-            ram_mb=body.results.ram_mb,
-            device_manufacturer=body.results.device_manufacturer,
-            device_model=body.results.device_model,
             whisper_small_rtf=new_rtf,
-            whisper_medium_rtf=body.results.whisper_medium_rtf,
-            llm_tokens_per_sec=body.results.llm_tokens_per_sec,
-            translate_sentences_per_sec=body.results.translate_sentences_per_sec,
+            results=results_json,
         )
         .on_conflict_do_update(
             index_elements=["hardware_id"],
             set_=dict(
                 user_id=body.user_id or None,
-                cpu_model=body.results.cpu_model,
-                gpu_name=body.results.gpu_name,
-                gpu_vram_mb=body.results.gpu_vram_mb,
-                ram_mb=body.results.ram_mb,
-                device_manufacturer=body.results.device_manufacturer,
-                device_model=body.results.device_model,
                 whisper_small_rtf=new_rtf,
-                whisper_medium_rtf=body.results.whisper_medium_rtf,
-                llm_tokens_per_sec=body.results.llm_tokens_per_sec,
-                translate_sentences_per_sec=body.results.translate_sentences_per_sec,
+                results=results_json,
                 benchmark_date=datetime.now(timezone.utc),
             ),
             # Only overwrite if the new result is strictly better (lower RTF)

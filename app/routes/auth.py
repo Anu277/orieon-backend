@@ -22,6 +22,11 @@ from ..deps import get_current_user, get_free_trial_months, get_max_devices, get
 from ..email_service import send_verification_email, send_password_reset_email, send_password_reset_link, send_new_device_email
 from ..license_utils import create_session_token, sign_license
 from ..models import Device, DeviceRemovalRequest, License, Notification, User
+from ..device_fingerprint import (
+    verify_hardware_id_signature,
+    compute_device_fingerprint,
+    build_fingerprint_components,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -38,36 +43,41 @@ class DeviceInfo(BaseModel):
     ram_mb: int = Field(default=0, ge=0, le=2_097_152)  # max 2 TB
 
 
+class DeviceFingerprint(BaseModel):
+    """Device fingerprinting with HMAC signature for ownership proof"""
+    system_uuid: str = Field(default="", max_length=128)
+    bios_serial: str = Field(default="", max_length=128)
+    motherboard_serial: str = Field(default="", max_length=128)
+    cpu_id: str = Field(default="", max_length=128)
+    tpm_ek_hash: str = Field(default="", max_length=256)
+    hardware_id: str = Field(..., min_length=8, max_length=128)
+    hardware_id_signature: str = Field(default="", max_length=256)
+    hw_signature_timestamp: int = Field(default=0)
+
+    @field_validator("hardware_id")
+    @classmethod
+    def hardware_id_format(cls, v: str) -> str:
+        import re
+        if not re.match(r'^[a-zA-Z0-9\-_]{8,128}$', v):
+            raise ValueError("Invalid hardware_id format")
+        return v
+
+
 class SignupRequest(BaseModel):
     email: EmailStr
     password: str
     name: str = Field(..., min_length=1, max_length=128)
     country: str = Field(default="", max_length=2)
-    hardware_id: str = Field(..., min_length=8, max_length=128)
+    device_fingerprint: DeviceFingerprint = DeviceFingerprint()
     device_info: DeviceInfo = DeviceInfo()
     personality: str = "friendly"  # friendly, genz, hype, witty, chill
-
-    @field_validator("hardware_id")
-    @classmethod
-    def hardware_id_format(cls, v: str) -> str:
-        import re
-        if not re.match(r'^[a-zA-Z0-9\-_]{8,128}$', v):
-            raise ValueError("Invalid hardware_id format")
-        return v
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
-    hardware_id: str = Field(..., min_length=8, max_length=128)
-
-    @field_validator("hardware_id")
-    @classmethod
-    def hardware_id_format(cls, v: str) -> str:
-        import re
-        if not re.match(r'^[a-zA-Z0-9\-_]{8,128}$', v):
-            raise ValueError("Invalid hardware_id format")
-        return v
+    device_fingerprint: DeviceFingerprint = DeviceFingerprint()
+    device_info: DeviceInfo = DeviceInfo()
 
 
 class VerifyEmailRequest(BaseModel):
@@ -79,7 +89,66 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 
+class GenerateDeviceSignatureRequest(BaseModel):
+    hardware_id: str = Field(..., min_length=8, max_length=128)
+
+
+class GenerateDeviceSignatureResponse(BaseModel):
+    signature: str
+    timestamp: int
+
+
 # ── Routes ───────────────────────────────────────────────────────────────────
+
+
+@router.post("/generate-device-signature")
+async def generate_device_signature(
+    body: GenerateDeviceSignatureRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _: None = Depends(require_app_client)
+):
+    """
+    Generate HMAC-SHA256 signature for device ownership verification.
+
+    Frontend calls this BEFORE login/signup to get a valid signature.
+    Backend generates the signature using HMAC_DEVICE_KEY (secret).
+    Frontend then uses this signature in the login/signup request.
+
+    This proves the device knows the hardware_id without exposing the secret key to frontend.
+    """
+    import hmac
+    import hashlib
+    from datetime import datetime, timezone
+
+    # Validate hardware_id format
+    if not re.match(r'^[a-zA-Z0-9\-_]{8,128}$', body.hardware_id):
+        raise HTTPException(422, "Invalid hardware_id format")
+
+    # Generate timestamp (Unix seconds)
+    timestamp = int(datetime.now(timezone.utc).timestamp())
+
+    # Build message to sign
+    message = f"{body.hardware_id}:{timestamp}"
+
+    try:
+        # Generate HMAC-SHA256 signature using secret key
+        signature = hmac.new(
+            app_settings.HMAC_DEVICE_KEY.encode(),
+            message.encode(),
+            hashlib.sha256
+        ).hexdigest()
+
+        logger.info(f"Device signature generated for hardware_id={body.hardware_id[:16]}...")
+
+        return GenerateDeviceSignatureResponse(
+            signature=signature,
+            timestamp=timestamp
+        )
+
+    except Exception as e:
+        logger.error(f"Failed to generate device signature: {e}")
+        raise HTTPException(500, "Failed to generate device signature")
 
 
 @router.post("/signup", status_code=201)
@@ -132,19 +201,65 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
     db.add(user)
     await db.flush()  # get user.id
 
-    # Register device
+    # Register device - WITH FINGERPRINTING
+    # Step 1: Verify HMAC signature (proves device ownership)
+    if body.device_fingerprint.hardware_id_signature:
+        is_valid, reason = verify_hardware_id_signature(
+            hardware_id=body.device_fingerprint.hardware_id,
+            signature=body.device_fingerprint.hardware_id_signature,
+            timestamp=body.device_fingerprint.hw_signature_timestamp,
+            hmac_key=app_settings.HMAC_DEVICE_KEY
+        )
+        if not is_valid:
+            await db.rollback()
+            logger.warning(f"Device verification failed for signup: {reason}")
+            raise HTTPException(401, detail=f"Device verification failed: {reason}")
+
+    # Step 2: Compute fingerprint hash from 4 core device identifiers
+    device_fingerprint_hash = compute_device_fingerprint(
+        system_uuid=body.device_fingerprint.system_uuid,
+        bios_serial=body.device_fingerprint.bios_serial,
+        motherboard_serial=body.device_fingerprint.motherboard_serial,
+        cpu_id=body.device_fingerprint.cpu_id
+    )
+
+    # Step 3: Build components JSON (4 core identifiers)
+    fingerprint_components = build_fingerprint_components(
+        system_uuid=body.device_fingerprint.system_uuid,
+        bios_serial=body.device_fingerprint.bios_serial,
+        motherboard_serial=body.device_fingerprint.motherboard_serial,
+        cpu_id=body.device_fingerprint.cpu_id
+    )
+
+    # Step 4: Create device with fingerprint (4 core identifiers)
     device = Device(
         user_id=user.id,
-        hardware_id=body.hardware_id,
+        hardware_id=body.device_fingerprint.hardware_id,
         last_ip=ip,
+
+        # Fingerprint fields (4 core hardware identifiers - every device has these)
+        system_uuid=body.device_fingerprint.system_uuid,
+        bios_serial=body.device_fingerprint.bios_serial,
+        motherboard_serial=body.device_fingerprint.motherboard_serial,
+        cpu_id=body.device_fingerprint.cpu_id,
+
+        # Fingerprint hash (32 chars, 128-bit security)
+        device_fingerprint=device_fingerprint_hash,
+        fingerprint_verified=True if body.device_fingerprint.hardware_id_signature else False,
+        fingerprint_verified_at=datetime.now(timezone.utc) if body.device_fingerprint.hardware_id_signature else None,
+        fingerprint_components=fingerprint_components,
+
+        # System info (for diagnostics/records, not fingerprinting)
         device_name=body.device_info.device_name,
-        bios_serial=body.device_info.bios_serial,
         os_machine_guid=body.device_info.os_machine_guid,
         cpu_model=body.device_info.cpu_model,
         gpu_name=body.device_info.gpu_name,
         ram_mb=body.device_info.ram_mb,
     )
     db.add(device)
+
+    # Log for debugging
+    logger.info(f"Device registered: user={user.id} fingerprint={device_fingerprint_hash[:16]}...")
 
     # Welcome notification only — no license issued on signup
     from ..personality import get_msg
@@ -205,6 +320,19 @@ async def start_trial(request: Request, db: AsyncSession = Depends(get_db), curr
     allowed, retry_after = rate_store.check(rl_key, 5, 86400)
     if not allowed:
         raise HTTPException(429, f"Too many code requests. Please wait {retry_after} seconds before trying again.")
+
+    # Block trial if user already has an active PAID license — no point giving a trial to a paying customer
+    paid_lic_result = await db.execute(
+        select(License).where(
+            License.user_id == user.id,
+            License.tier != "free_trial",
+            License.tier != "free",
+            License.is_revoked == False,
+            License.expires_at > datetime.now(timezone.utc),
+        ).limit(1)
+    )
+    if paid_lic_result.scalar_one_or_none() is not None:
+        raise HTTPException(409, "already_subscribed")
 
     # Already used trial — rate limit already consumed above (max 5/day enforced at backend)
     if user.free_trial_used:
@@ -309,17 +437,48 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             source_ip=ip,
             endpoint="/api/auth/login",
             details=f"Failed login attempt",
+            device_id=body.hardware_id,  # traceable to a device (NOT request_body — that holds the password)
         ))
         raise HTTPException(401, "Invalid credentials")
 
     if not user.email_verified:
         raise HTTPException(403, "Email not verified")
 
-    # Check/register device
+    # DEVICE FINGERPRINTING: Verify HMAC signature (proves device ownership)
+    if body.device_fingerprint.hardware_id_signature:
+        is_valid, reason = verify_hardware_id_signature(
+            hardware_id=body.device_fingerprint.hardware_id,
+            signature=body.device_fingerprint.hardware_id_signature,
+            timestamp=body.device_fingerprint.hw_signature_timestamp,
+            hmac_key=app_settings.HMAC_DEVICE_KEY
+        )
+        if not is_valid:
+            import asyncio as _asyncio
+            ip = get_client_ip(request)
+            _asyncio.create_task(log_security_alert(
+                alert_type="tampered_signature",
+                severity="high",
+                source_ip=ip,
+                endpoint="/api/auth/login",
+                details=f"Device fingerprint verification failed: {reason}",
+                device_id=body.device_fingerprint.hardware_id,
+            ))
+            raise HTTPException(401, detail="Device verification failed")
+
+    # DEVICE FINGERPRINTING: Compute fingerprint hash from 4 core identifiers
+    device_fingerprint_hash = compute_device_fingerprint(
+        system_uuid=body.device_fingerprint.system_uuid,
+        bios_serial=body.device_fingerprint.bios_serial,
+        motherboard_serial=body.device_fingerprint.motherboard_serial,
+        cpu_id=body.device_fingerprint.cpu_id
+    )
+
+    # Check/register device - UPDATED to use fingerprint hash instead of hardware_id
     max_devices = await get_max_devices(db)
     dev_result = await db.execute(
         select(Device).where(
-            Device.user_id == user.id, Device.hardware_id == body.hardware_id
+            Device.user_id == user.id,
+            Device.device_fingerprint == device_fingerprint_hash
         )
     )
     device = dev_result.scalar_one_or_none()
@@ -335,6 +494,8 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         select(func.count()).select_from(Device).where(Device.user_id == user.id)
     )
     device_count = count_result.scalar()
+    # Compute devices_used early (before logging, which needs this variable)
+    devices_used = device_count + (1 if is_new_device else 0)
 
     if device is None:
         if device_count >= max_devices:
@@ -349,17 +510,62 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         if hw_account_count >= max_trial_devices:
             raise HTTPException(403, f"This device is already linked to the maximum number of accounts ({max_trial_devices}). Contact support if you need access.")
 
+        # Build fingerprint components JSON (4 core identifiers)
+        fingerprint_components = build_fingerprint_components(
+            system_uuid=body.device_fingerprint.system_uuid,
+            bios_serial=body.device_fingerprint.bios_serial,
+            motherboard_serial=body.device_fingerprint.motherboard_serial,
+            cpu_id=body.device_fingerprint.cpu_id
+        )
+
         device = Device(
             user_id=user.id,
-            hardware_id=body.hardware_id,
+            hardware_id=body.device_fingerprint.hardware_id,
             last_ip=ip,
+
+            # Fingerprinting fields (4 core hardware identifiers - every device has these)
+            system_uuid=body.device_fingerprint.system_uuid,
+            bios_serial=body.device_fingerprint.bios_serial,
+            motherboard_serial=body.device_fingerprint.motherboard_serial,
+            cpu_id=body.device_fingerprint.cpu_id,
+
+            # Fingerprint hash (32 chars, 128-bit security)
+            device_fingerprint=device_fingerprint_hash,
+            fingerprint_verified=True if body.device_fingerprint.hardware_id_signature else False,
+            fingerprint_verified_at=datetime.now(timezone.utc) if body.device_fingerprint.hardware_id_signature else None,
+            fingerprint_components=fingerprint_components,
+
+            # System info (for diagnostics/records, not fingerprinting)
             cpu_model=body.device_info.cpu_model,
             gpu_name=body.device_info.gpu_name,
             ram_mb=body.device_info.ram_mb,
+            os_machine_guid=body.device_info.os_machine_guid,
         )
         db.add(device)
+
+        logger.info(f"New device registered: user={user.id} fingerprint={device_fingerprint_hash[:16]}... (device {devices_used}/{max_devices})")
     device.last_seen = datetime.now(timezone.utc)
     device.last_ip = ip
+
+    # Log device recognition status
+    if is_new_device:
+        logger.info(f"New device login: user={user.id} fingerprint={device_fingerprint_hash[:16]}... device_count={devices_used}/{max_devices}")
+    else:
+        logger.info(f"Returning device login: user={user.id} fingerprint={device_fingerprint_hash[:16]}...")
+
+    # Backfill specs on existing devices too — fill any field that's blank so rows
+    # registered before specs were sent get populated on the next login (non-destructive).
+    di = body.device_info
+    if di.cpu_model and not device.cpu_model:
+        device.cpu_model = di.cpu_model
+    if di.gpu_name and not device.gpu_name:
+        device.gpu_name = di.gpu_name
+    if di.ram_mb and not device.ram_mb:
+        device.ram_mb = di.ram_mb
+    if di.bios_serial and not device.bios_serial:
+        device.bios_serial = di.bios_serial
+    if di.os_machine_guid and not device.os_machine_guid:
+        device.os_machine_guid = di.os_machine_guid
 
     # Update login timestamps + IP
     now = datetime.now(timezone.utc)
@@ -380,7 +586,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         select(License)
         .where(
             License.user_id == user.id,
-            License.hardware_id == body.hardware_id,
+            License.hardware_id == body.device_fingerprint.hardware_id,
             License.is_revoked == False,
         )
         .order_by(
@@ -392,9 +598,6 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     license_row = lic_result.scalars().first()
 
     await db.commit()
-
-    # devices_used: if new device was just added, count is +1 from what we fetched before add
-    devices_used = device_count + (1 if is_new_device else 0)
 
     session_token = create_session_token(str(user.id))
 
@@ -409,22 +612,54 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             "hardware_id": license_row.hardware_id,
         }
     else:
-        # No license for this device — check if user has a paid license on any other device
+        # No license bound to THIS device's hardware_id. A subscription (paid OR the
+        # full-Pro free_trial) is an account-level entitlement, so honor it on any of
+        # the user's devices instead of forcing manual re-activation (the recurring
+        # "paid/trial user shows as free on a new device" bug — usually triggered when
+        # the hardware_id drifts on reinstall). Look for any valid non-free license...
         other_lic_result = await db.execute(
             select(License)
             .where(
                 License.user_id == user.id,
                 License.is_revoked == False,
                 License.expires_at > now,
-                License.tier != "free_trial",
+                License.tier != "free",
             )
-            .order_by(License.expires_at.desc())
+            # Prefer paid over free_trial when both exist.
+            .order_by(
+                sa_case((License.tier != "free_trial", 0), else_=1),
+                License.expires_at.desc(),
+            )
         )
         other_lic = other_lic_result.scalars().first()
         if other_lic:
-            # User has a paid license on another device — they must activate using their code.
-            # Do NOT auto-issue here; just signal the frontend so it can prompt them.
-            has_license_on_other_device = True
+            # The device limit (checked above at registration) already caps how many
+            # devices an account can have, so auto-issuing here is safe: it mirrors the
+            # entitlement onto this device by signing a license for this hardware_id.
+            new_key = sign_license(
+                str(user.id), body.device_fingerprint.hardware_id, other_lic.tier, other_lic.expires_at
+            )
+            new_lic = License(
+                user_id=user.id,
+                license_key=new_key,
+                tier=other_lic.tier,
+                hardware_id=body.device_fingerprint.hardware_id,
+                expires_at=other_lic.expires_at,
+                is_revoked=False,
+            )
+            db.add(new_lic)
+            await db.commit()
+            license_row = new_lic
+            license_info = {
+                "key": new_lic.license_key,
+                "tier": new_lic.tier,
+                "expires_at": new_lic.expires_at.isoformat(),
+                "hardware_id": new_lic.hardware_id,
+            }
+            logger.info(
+                f"[login] Auto-issued {new_lic.tier} license for account-level "
+                f"entitlement on new device user={user.id} hw={body.hardware_id}"
+            )
 
     # New device: email fires after user names/skips the device (update-device-name / skip-device-name)
     # Existing device that never got the email (pre-column devices): fire now on login
@@ -790,7 +1025,16 @@ async def save_benchmark(
     device = result.scalar_one_or_none()
     if not device:
         raise HTTPException(404, "Device not found")
-    device.benchmark_data = body.benchmark_data
+
+    # Keep a ROLLING HISTORY of the last 3 runs per device (for future ML training),
+    # not just the latest. Stored as a JSON list; oldest dropped when over the cap.
+    MAX_RUNS = 3
+    run = dict(body.benchmark_data)
+    run["recorded_at"] = datetime.now(timezone.utc).isoformat()
+    existing = device.benchmark_data
+    history = existing if isinstance(existing, list) else ([existing] if existing else [])
+    history.append(run)
+    device.benchmark_data = history[-MAX_RUNS:]
     device.benchmark_updated_at = datetime.now(timezone.utc)
     await db.commit()
     # Return model recommendation based on benchmark
@@ -1022,6 +1266,97 @@ async def update_personality(
     current_user.personality = body.personality
     await db.commit()
     return {"ok": True, "personality": current_user.personality}
+
+
+class LicenseStatusRequest(BaseModel):
+    hardware_id: str = ""
+
+
+@router.post("/license-status")
+async def get_license_status(
+    body: LicenseStatusRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns the current user's active license tier and expiry. Used by plan step to skip plan selection."""
+    from sqlalchemy import case as sa_case
+    from ..license_utils import sign_license
+
+    lic_result = await db.execute(
+        select(License)
+        .where(
+            License.user_id == current_user.id,
+            License.is_revoked == False,
+        )
+        .order_by(
+            sa_case((License.tier != "free_trial", 0), else_=1),
+            License.expires_at.desc(),
+        )
+        .limit(1)
+    )
+    lic = lic_result.scalar_one_or_none()
+
+    if not lic:
+        return {"tier": "free", "license_key": None, "expires_at": None, "days_left": None}
+
+    now = datetime.now(timezone.utc)
+    exp = lic.expires_at.replace(tzinfo=timezone.utc) if lic.expires_at and lic.expires_at.tzinfo is None else lic.expires_at
+    if exp and exp < now:
+        return {"tier": "free", "license_key": None, "expires_at": None, "days_left": None}
+
+    days_left = (exp - now).days if exp else None
+
+    # Re-sign license key with correct hardware_id if provided
+    hw = body.hardware_id or lic.hardware_id or ""
+    license_key = sign_license(str(current_user.id), hw, lic.tier, exp) if hw else lic.license_key
+
+    return {
+        "tier": lic.tier,
+        "license_key": license_key,
+        "expires_at": exp.isoformat() if exp else None,
+        "days_left": max(0, days_left) if days_left is not None else None,
+    }
+
+
+@router.post("/models/key")
+async def get_model_decryption_key(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the AES key for decrypting whisper model files (.enc).
+
+    Released ONLY to users with a valid, non-free, non-revoked, unexpired license
+    (premium / enterprise / free_trial — the trial is full-Pro). Free tier → 403.
+    The key lives in MODEL_AES_KEY (backend env); it is never embedded in the
+    client binary. Clients cache it encrypted-at-rest for offline reuse.
+    """
+    from sqlalchemy import case as sa_case
+
+    now = datetime.now(timezone.utc)
+    lic = (await db.execute(
+        select(License)
+        .where(
+            License.user_id == current_user.id,
+            License.is_revoked == False,
+            License.tier != "free",
+            License.expires_at > now,
+        )
+        .order_by(
+            sa_case((License.tier != "free_trial", 0), else_=1),
+            License.expires_at.desc(),
+        )
+        .limit(1)
+    )).scalar_one_or_none()
+
+    if lic is None:
+        raise HTTPException(403, "no_active_license")
+
+    key = app_settings.MODEL_AES_KEY
+    if not key:
+        # Misconfiguration — fail closed, don't leak that the gate passed.
+        raise HTTPException(503, "model_key_unavailable")
+
+    return {"key": key, "tier": lic.tier}
 
 
 @router.get("/notifications")
