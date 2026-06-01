@@ -1,8 +1,45 @@
 """IP geolocation + country-wise pricing/provider using ip-api.com (free tier)."""
 
+import asyncio
+import logging
 import httpx
 from typing import Optional
 from fastapi import Request
+
+logger = logging.getLogger("orieon.geo")
+
+_CF_ZONE_ID = "1111ba1e2ece98135af005aec65a1e20"
+_CF_PURGE_TOKEN = "cfut_Rdcesj43ROofEHNUqtCAVgraHvzb5jbgYJCku9Dk6277c1c9"
+_PLANS_URL = "https://api.orieon.in/api/plans"
+
+
+async def purge_plans_cache() -> None:
+    """Purge Cloudflare edge cache for /api/plans (all country variants)."""
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"https://api.cloudflare.com/client/v4/zones/{_CF_ZONE_ID}/purge_cache",
+                headers={"Authorization": f"Bearer {_CF_PURGE_TOKEN}", "Content-Type": "application/json"},
+                json={"files": [_PLANS_URL]},
+            )
+            if resp.status_code == 200 and resp.json().get("success"):
+                logger.info("[cf-purge] /api/plans cache purged successfully")
+            else:
+                logger.warning(f"[cf-purge] Purge failed: {resp.status_code} {resp.text}")
+    except Exception as e:
+        logger.warning(f"[cf-purge] Purge error: {e}")
+
+
+def purge_plans_cache_bg() -> None:
+    """Fire-and-forget cache purge — safe to call from sync context."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            asyncio.create_task(purge_plans_cache())
+        else:
+            loop.run_until_complete(purge_plans_cache())
+    except Exception:
+        pass
 
 
 def get_client_ip(request: Request) -> str:

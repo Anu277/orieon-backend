@@ -2190,9 +2190,10 @@ async def admin_create_plan(body: PlanCreateRequest, request: Request = None, db
 
     await db.commit()
     from ..main import invalidate_site_content_cache
-    from ..geo import invalidate_plans_cache
+    from ..geo import invalidate_plans_cache, purge_plans_cache_bg
     invalidate_site_content_cache()
     invalidate_plans_cache()
+    purge_plans_cache_bg()
     price_str = f"₹{body.amount // 100}" if body.currency == "INR" else f"{body.amount // 100} {body.currency}"
     await log_admin_action(request, "plan_created", f"Plan '{body.id}' — {body.name} at {price_str} for {body.duration_days}d", db)
     return {"ok": True, "plan_id": plan.id}
@@ -2255,9 +2256,10 @@ async def admin_update_plan(plan_id: str, body: PlanUpdateRequest, request: Requ
 
     await db.commit()
     from ..main import invalidate_site_content_cache
-    from ..geo import invalidate_plans_cache
+    from ..geo import invalidate_plans_cache, purge_plans_cache_bg
     invalidate_site_content_cache()
     invalidate_plans_cache()
+    purge_plans_cache_bg()
     changed = ', '.join(f'{k}={v}' for k, v in body.model_dump(exclude_none=True).items())
     await log_admin_action(request, "plan_updated", f"Plan '{plan_id}': {changed}", db)
     return {"ok": True, "plan_id": plan.id}
@@ -2272,9 +2274,10 @@ async def admin_delete_plan(plan_id: str, request: Request = None, db: AsyncSess
     plan.is_active = False
     await db.commit()
     from ..main import invalidate_site_content_cache
-    from ..geo import invalidate_plans_cache
+    from ..geo import invalidate_plans_cache, purge_plans_cache_bg
     invalidate_site_content_cache()
     invalidate_plans_cache()
+    purge_plans_cache_bg()
     await log_admin_action(request, "plan_deleted", f"Plan '{plan_id}' ({plan.name}) deactivated", db)
     return {"ok": True, "deactivated": plan_id}
 
