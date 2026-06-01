@@ -23,7 +23,7 @@ def invalidate_plans_cache() -> None:
     _plans_cache = None
 
 
-async def build_plans_cache(india_monthly: int, india_yearly: int, india_features: str = "", india_monthly_name: str = "Premium - Monthly", india_yearly_name: str = "Premium - Yearly", free_trial_days: int = 7, free_features: str = "") -> dict:
+async def build_plans_cache(india_monthly: int, india_yearly: int, india_features: str = "", india_monthly_name: str = "Premium - Monthly", india_yearly_name: str = "Premium - Yearly", free_trial_days: int = 7, free_features: str = "", payment_mode: str = "paid") -> dict:
     """
     Build the full plans cache from DB India prices + Paddle international prices.
     india_monthly / india_yearly are in paise (smallest INR unit).
@@ -52,6 +52,7 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
         "features": india_features,
         "free_features": free_features,
         "free_trial_days": free_trial_days,
+        "payment_mode": payment_mode,
     }
 
     # All other countries from COUNTRY_PRICING table
@@ -76,6 +77,7 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
             "features": india_features,
             "free_features": free_features,
             "free_trial_days": free_trial_days,
+            "payment_mode": payment_mode,
         }
 
     # Default (VPN / unknown)
@@ -97,6 +99,7 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
         "features": india_features,
         "free_features": free_features,
         "free_trial_days": free_trial_days,
+        "payment_mode": payment_mode,
         "is_vpn": True,
     }
 

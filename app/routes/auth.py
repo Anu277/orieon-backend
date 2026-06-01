@@ -195,7 +195,7 @@ async def start_trial(request: Request, db: AsyncSession = Depends(get_db), curr
     """User clicks 'Start Free Trial' in app — generates code, emails it, returns status."""
     from ..models import ActivationCode
     from .payment import generate_activation_code
-    from ..email_service import send_free_trial_code_email
+    from ..email_service import send_free_trial_code_email, send_welcome_trial_email
     from ..security import rate_store
 
     user = current_user
@@ -206,9 +206,8 @@ async def start_trial(request: Request, db: AsyncSession = Depends(get_db), curr
     if not allowed:
         raise HTTPException(429, f"Too many code requests. Please wait {retry_after} seconds before trying again.")
 
-    # Already used trial
+    # Already used trial — rate limit already consumed above (max 5/day enforced at backend)
     if user.free_trial_used:
-        # Find their existing trial license to show dates
         existing_lic = await db.execute(
             select(License).where(
                 License.user_id == user.id,
@@ -218,6 +217,12 @@ async def start_trial(request: Request, db: AsyncSession = Depends(get_db), curr
         lic = existing_lic.scalars().first()
         started = lic.issued_at.strftime("%d %b %Y") if lic and lic.issued_at else "previously"
         until = lic.expires_at.strftime("%d %b %Y") if lic and lic.expires_at else "unknown"
+        free_months = await get_free_trial_months(db)
+        # Send a trial-active reminder email (user clicked resend — code already redeemed)
+        import asyncio
+        asyncio.create_task(
+            send_welcome_trial_email(user.email, user.name or "", free_months, until)
+        )
         raise HTTPException(409, f"trial_already_used:{started}:{until}")
 
     # Check hardware — limit trials per device across accounts
@@ -334,6 +339,15 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     if device is None:
         if device_count >= max_devices:
             raise HTTPException(403, f"Device limit reached ({max_devices}/{max_devices} slots used). Raise a support ticket from your profile — select 'Switch Device' and our team will free up a slot within 24 hours.")
+
+        # Also cap how many distinct accounts can share the same physical machine
+        max_trial_devices = await get_max_trial_devices(db)
+        hw_account_count_result = await db.execute(
+            select(func.count()).select_from(Device).where(Device.hardware_id == body.hardware_id)
+        )
+        hw_account_count = hw_account_count_result.scalar()
+        if hw_account_count >= max_trial_devices:
+            raise HTTPException(403, f"This device is already linked to the maximum number of accounts ({max_trial_devices}). Contact support if you need access.")
 
         device = Device(
             user_id=user.id,

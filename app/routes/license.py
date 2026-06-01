@@ -116,9 +116,10 @@ async def validate_license(body: ValidateRequest, db: AsyncSession = Depends(get
     jwt_expires_at = datetime.fromtimestamp(exp, tz=timezone.utc)
     db_expires_at = lic.expires_at.replace(tzinfo=timezone.utc) if lic.expires_at.tzinfo is None else lic.expires_at
 
-    # If admin extended the license in DB, the JWT is stale — re-issue a new key
+    # Re-issue if admin extended expiry OR changed tier (e.g. upgraded free → premium)
+    jwt_tier = claims.get("tier", "free")
     renewed_key = None
-    if db_expires_at > jwt_expires_at:
+    if db_expires_at > jwt_expires_at or lic.tier != jwt_tier:
         renewed_key = sign_license(
             str(lic.user_id), body.hardware_id, lic.tier, db_expires_at
         )

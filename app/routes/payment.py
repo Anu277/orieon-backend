@@ -250,6 +250,40 @@ class CheckoutTokenRequest(BaseModel):
 @router.get("/plans")
 async def get_plans(request: Request, db: AsyncSession = Depends(get_db)):
     """Return geo-aware pricing. Country detected server-side from IP."""
+    from ..models import Setting as _Setting
+    payment_mode_row = await db.get(_Setting, "PAYMENT_MODE")
+    payment_mode = payment_mode_row.value if payment_mode_row else "paid"
+
+    # Compute free_trial_days for the frontend plan card
+    if payment_mode == "free":
+        free_trial_days = -1  # everyone gets premium, trial irrelevant
+    else:
+        trial_enabled_row = await db.get(_Setting, "FREE_TRIAL_ENABLED")
+        trial_enabled = (trial_enabled_row.value if trial_enabled_row else "false").lower() == "true"
+        if not trial_enabled:
+            free_trial_days = 0
+        else:
+            trial_mode_row = await db.get(_Setting, "FREE_TRIAL_MODE")
+            trial_mode = trial_mode_row.value if trial_mode_row else "months"
+            if trial_mode == "until_date":
+                date_row = await db.get(_Setting, "FREE_TRIAL_UNTIL_DATE")
+                until_str = date_row.value if date_row else ""
+                if until_str:
+                    try:
+                        until_dt = datetime.fromisoformat(until_str).replace(tzinfo=timezone.utc)
+                        free_trial_days = max(0, (until_dt - datetime.now(timezone.utc)).days)
+                    except Exception:
+                        free_trial_days = 0
+                else:
+                    free_trial_days = 0
+            else:
+                months_row = await db.get(_Setting, "FREE_TRIAL_MONTHS")
+                months = int(months_row.value) if months_row and months_row.value else 1
+                free_trial_days = months * 30
+
+    desc_row = await db.get(_Setting, "FREE_PLAN_DESCRIPTION")
+    free_plan_description = desc_row.value if desc_row else ""
+
     geo = await _resolve_geo(request)
     country = geo.get("country_code", "")
     is_vpn = geo.get("is_vpn", False)
@@ -264,6 +298,9 @@ async def get_plans(request: Request, db: AsyncSession = Depends(get_db)):
         "provider": provider,
         "is_vpn": is_vpn,
         "pub_key": pub_key,
+        "payment_mode": payment_mode,
+        "free_trial_days": free_trial_days,
+        "free_plan_description": free_plan_description,
         "plans": [
             {
                 "id": "premium_monthly",

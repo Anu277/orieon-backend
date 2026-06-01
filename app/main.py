@@ -371,6 +371,13 @@ async def _compute_stats() -> dict:
                 License.expires_at > now,
             )
         )).scalar() or 0
+        free_trial_users = (await db.execute(
+            sa_select(func.count(distinct(License.user_id))).where(
+                License.is_revoked == False,
+                License.tier == 'free_trial',
+                License.expires_at > now,
+            )
+        )).scalar() or 0
         unique_visitors = ((await db.execute(sa_select(func.count()).select_from(SiteVisit))).scalar() or 0) + 1552
         total_visits    = ((await db.execute(sa_select(func.coalesce(func.sum(SiteVisit.visit_count), 0)))).scalar() or 0) + 16676
         from sqlalchemy import case as sa_case
@@ -413,6 +420,7 @@ async def _compute_stats() -> dict:
     return {
         "users": total_users,
         "pro_members": premium_users,
+        "free_trial_users": free_trial_users,
         "unique_visitors": unique_visitors,
         "total_visits": total_visits,
         "downloads": int(download_count),
@@ -492,7 +500,49 @@ async def record_visit(request: Request):
 
 @app.post("/api/download-click")
 async def record_download_click():
-    """Public endpoint — increments download count. No auth, no dedup."""
+    """Legacy endpoint — kept for backwards compat."""
+    return await _increment_download_count()
+
+
+INSTALLER_KEY = "installer/orieon-3.0.0-setup.exe"
+CDN_URL = f"https://cdn.orieon.in/{INSTALLER_KEY}"
+
+@app.post("/api/download")
+async def get_download_url():
+    """Increments download count. Returns CDN URL; falls back to presigned R2 if CDN is unreachable."""
+    import httpx
+    import boto3
+    from botocore.config import Config as BotoConfig
+
+    await _increment_download_count()
+
+    # Try CDN first
+    try:
+        async with httpx.AsyncClient(timeout=4) as client:
+            r = await client.head(CDN_URL)
+            if r.status_code < 400:
+                return {"url": CDN_URL}
+    except Exception:
+        pass
+
+    # Fallback: presigned R2
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=f"https://{app_settings.R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+        aws_access_key_id=app_settings.R2_ACCESS_KEY_ID,
+        aws_secret_access_key=app_settings.R2_SECRET_ACCESS_KEY,
+        config=BotoConfig(signature_version="s3v4"),
+        region_name="auto",
+    )
+    signed_url = s3.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": app_settings.R2_BUCKET_NAME, "Key": INSTALLER_KEY},
+        ExpiresIn=90,
+    )
+    return {"url": signed_url}
+
+
+async def _increment_download_count():
     from .database import async_session
     async with async_session() as db:
         row = await db.get(Setting, "DOWNLOAD_COUNT")
@@ -606,7 +656,8 @@ async def contact_form(body: ContactRequest, request: Request):
         pass
 
     from .email_service import send_contact_email
-    await send_contact_email(name, email, message)
+    import asyncio
+    asyncio.create_task(send_contact_email(name, email, message))
     return {"status": "ok"}
 
 
@@ -667,7 +718,7 @@ async def get_plans(request: Request):
         else:
             trial_days = 0
 
-        await build_plans_cache(india_monthly, india_yearly, india_features, monthly_name, yearly_name, trial_days, free_features)
+        await build_plans_cache(india_monthly, india_yearly, india_features, monthly_name, yearly_name, trial_days, free_features, payment_mode)
 
     # Detect country — CF header first, fall back to ip-api for local dev
     cf_country = request.headers.get("CF-IPCountry", "").strip().upper()

@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     RL_ADMIN_WRITE_WINDOW: int = 60
 
     # Defaults (overridable via admin /settings)
-    DEFAULT_FREE_TRIAL_MONTHS: int = 4
+    DEFAULT_FREE_TRIAL_MONTHS: int = 1
     DEFAULT_MAX_DEVICES: int = 5
     DEFAULT_PREMIUM_DAYS: int = 365
     DEFAULT_MAX_TRIAL_DEVICES_PER_HWID: int = 5

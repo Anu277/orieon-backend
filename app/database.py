@@ -3,6 +3,7 @@ import logging
 import ssl as _ssl
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import DeclarativeBase
 
 from .config import settings
@@ -26,10 +27,7 @@ engine = create_async_engine(
         "prepared_statement_cache_size": 0,
         "command_timeout": 30,
     },
-    pool_pre_ping=True,
-    pool_recycle=300,
-    pool_size=5,
-    max_overflow=10,
+    poolclass=NullPool,  # Cloud Run is serverless — Neon handles connection pooling
 )
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 

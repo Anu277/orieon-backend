@@ -927,9 +927,12 @@ async def list_notifications(
     limit: int = Query(50, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all notifications, newest first."""
+    """List notifications for the admin panel — excludes per-user system notifications."""
     result = await db.execute(
-        select(Notification).order_by(Notification.created_at.desc()).limit(limit)
+        select(Notification)
+        .where(Notification.target.in_(["all", "premium", "trial", "admin_only"]))
+        .order_by(Notification.created_at.desc())
+        .limit(limit)
     )
     notifs = result.scalars().all()
     return {
@@ -1856,6 +1859,7 @@ class FreePlanConfigRequest(BaseModel):
     mode: str  # "months" or "until_date"
     months: int = 6
     until_date: str = ""  # ISO date like "2026-09-30"
+    description: str = ""  # shown on the Free plan card in the app
 
 
 @router.put("/free-plan")
@@ -1903,6 +1907,13 @@ async def configure_free_plan(body: FreePlanConfigRequest, request: Request = No
         if months_row:
             months_row.value = "0"  # Disabled — until_date takes priority
 
+    # Save free plan description
+    desc_row = await db.get(Setting, "FREE_PLAN_DESCRIPTION")
+    if desc_row:
+        desc_row.value = body.description
+    else:
+        db.add(Setting(key="FREE_PLAN_DESCRIPTION", value=body.description))
+
     # Update existing free trial licenses — only extend, never shorten
     from datetime import timedelta
     now = datetime.now(timezone.utc)
@@ -1927,7 +1938,7 @@ async def configure_free_plan(body: FreePlanConfigRequest, request: Request = No
 
     elif body.mode == "months" and body.months > 0:
         for lic in active_trials.scalars().all():
-            created = lic.created_at.replace(tzinfo=timezone.utc) if lic.created_at and lic.created_at.tzinfo is None else (lic.created_at or now)
+            created = lic.issued_at.replace(tzinfo=timezone.utc) if lic.issued_at and lic.issued_at.tzinfo is None else (lic.issued_at or now)
             new_expiry = created + timedelta(days=body.months * 30)
             expires = lic.expires_at.replace(tzinfo=timezone.utc) if lic.expires_at and lic.expires_at.tzinfo is None else lic.expires_at
             if new_expiry > expires:
@@ -1986,6 +1997,21 @@ async def configure_free_plan(body: FreePlanConfigRequest, request: Request = No
             send_after=now + timedelta(minutes=2),
             expires_at=now + timedelta(days=30),
         ))
+
+    # Single admin-visible summary (never delivered to users)
+    if body.mode == "months" and body.months == -1:
+        summary_msg = f"Set to unlimited (permanent free). {updated_count} license(s) extended."
+    elif body.mode == "months":
+        summary_msg = f"Set to {body.months} month(s). {updated_count} license(s) extended."
+    else:
+        summary_msg = f"Set to expire on {body.until_date}. {updated_count} license(s) extended."
+    db.add(Notification(
+        title="Free trial config updated",
+        message=summary_msg,
+        type="info",
+        target="admin_only",
+        expires_at=now + timedelta(days=7),
+    ))
 
     await db.commit()
 
@@ -2073,10 +2099,12 @@ async def get_free_plan(db: AsyncSession = Depends(get_db)):
     mode_row = await db.get(Setting, "FREE_TRIAL_MODE")
     months_row = await db.get(Setting, "FREE_TRIAL_MONTHS")
     date_row = await db.get(Setting, "FREE_TRIAL_UNTIL_DATE")
+    desc_row = await db.get(Setting, "FREE_PLAN_DESCRIPTION")
 
     mode = mode_row.value if mode_row else "months"
     months = int(months_row.value) if months_row and months_row.value else 4
     until_date = date_row.value if date_row else ""
+    description = desc_row.value if desc_row else ""
 
     return {
         "mode": mode,
@@ -2084,6 +2112,7 @@ async def get_free_plan(db: AsyncSession = Depends(get_db)):
         "months_active": mode == "months",
         "until_date": until_date,
         "until_date_active": mode == "until_date",
+        "description": description,
     }
 
 
@@ -2441,7 +2470,7 @@ async def refresh_plans_cache(request: Request, db: AsyncSession = Depends(get_d
     else:
         trial_days = 0
 
-    cache = await build_plans_cache(india_monthly, india_yearly, india_features, monthly_name, yearly_name, trial_days, free_features)
+    cache = await build_plans_cache(india_monthly, india_yearly, india_features, monthly_name, yearly_name, trial_days, free_features, payment_mode)
     await log_admin_action(request, "refresh_plans_cache", f"Plans cache refreshed — {len(cache)} countries", db)
 
     return {"ok": True, "countries": len(cache), "india_monthly": india_monthly, "india_yearly": india_yearly}

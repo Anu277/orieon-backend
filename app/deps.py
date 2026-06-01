@@ -44,6 +44,11 @@ async def require_admin(
         request.state.admin_session_id = None
         return
 
+    # In test/dev environment, localhost requests bypass auth entirely — no alerts fired
+    if settings.DEPLOYMENT_ENV == "test" and ip in ("127.0.0.1", "::1", "localhost"):
+        request.state.admin_session_id = "dev"
+        return
+
     if not x_admin_token:
         await _log_failed_admin_auth(ip, "no_session_token")
         raise HTTPException(status_code=403, detail="Admin session required. Please sign in.")
@@ -71,9 +76,17 @@ async def require_admin(
     request.state.admin_session_id = str(session.id)
 
 
+_admin_auth_fail_cooldown: dict[str, float] = {}
+_ADMIN_AUTH_FAIL_COOLDOWN_S = 60  # one alert per IP per minute max
+
 async def _log_failed_admin_auth(ip: str, reason: str):
-    """Log failed admin auth attempts as security alerts."""
+    """Log failed admin auth attempts as security alerts — rate-limited per IP."""
+    import time
     from .security import log_security_alert
+    now = time.monotonic()
+    if now - _admin_auth_fail_cooldown.get(ip, 0) < _ADMIN_AUTH_FAIL_COOLDOWN_S:
+        return
+    _admin_auth_fail_cooldown[ip] = now
     asyncio.create_task(log_security_alert(
         alert_type="admin_auth_failure",
         severity="high",
