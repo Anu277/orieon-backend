@@ -721,13 +721,14 @@ async def get_plans(request: Request):
         await build_plans_cache(india_monthly, india_yearly, india_features, monthly_name, yearly_name, trial_days, free_features, payment_mode)
 
     # Detect country — CF header first, fall back to ip-api for local dev
+    from .geo import get_client_ip
     cf_country = request.headers.get("CF-IPCountry", "").strip().upper()
     is_vpn = False
 
     if cf_country and cf_country not in ("", "XX", "T1"):
         country_code = cf_country
     else:
-        ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
+        ip = get_client_ip(request)
         geo = await geolocate_ip(ip)
         country_code = geo.get("country_code", "")
         is_vpn = geo.get("is_vpn", False)

@@ -264,6 +264,14 @@ async def geolocate_ip(ip: str) -> dict:
     """
     if not ip or ip in ("127.0.0.1", "::1", "localhost", "unknown"):
         return {}
+    # Skip private/internal IPs — link-local, RFC1918, loopback ranges
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip)
+        if addr.is_private or addr.is_link_local or addr.is_loopback or addr.is_reserved:
+            return {}
+    except ValueError:
+        return {}
 
     async with httpx.AsyncClient(timeout=3.0) as client:
         # Primary: ip-api.com
