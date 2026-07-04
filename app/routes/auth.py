@@ -50,7 +50,7 @@ class DeviceFingerprint(BaseModel):
     motherboard_serial: str = Field(default="", max_length=128)
     cpu_id: str = Field(default="", max_length=128)
     tpm_ek_hash: str = Field(default="", max_length=256)
-    hardware_id: str = Field(..., min_length=8, max_length=128)
+    hardware_id: str = Field(default="", min_length=0, max_length=128)
     hardware_id_signature: str = Field(default="", max_length=256)
     hw_signature_timestamp: int = Field(default=0)
 
