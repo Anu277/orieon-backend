@@ -24,6 +24,7 @@ from ..license_utils import create_session_token, sign_license
 from ..models import Device, DeviceRemovalRequest, License, Notification, User
 from ..device_fingerprint import (
     verify_hardware_id_signature,
+    verify_client_fingerprint_signature,
     compute_device_fingerprint,
     build_fingerprint_components,
 )
@@ -53,6 +54,9 @@ class DeviceFingerprint(BaseModel):
     hardware_id: str = Field(default="", min_length=0, max_length=128)
     hardware_id_signature: str = Field(default="", max_length=256)
     hw_signature_timestamp: int = Field(default=0)
+    # Rust-computed HMAC over the raw components (anti-tamper, new clients only)
+    client_signature: str = Field(default="", max_length=256)
+    client_sig_timestamp: int = Field(default=0)
 
     @field_validator("hardware_id")
     @classmethod
@@ -214,6 +218,24 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
             await db.rollback()
             logger.warning(f"Device verification failed for signup: {reason}")
             raise HTTPException(401, detail=f"Device verification failed: {reason}")
+
+    # Step 1b: Verify Rust-signed client signature over the raw components
+    # (anti-tamper — only enforced when the client sends one; old exes don't)
+    if body.device_fingerprint.client_signature and app_settings.CLIENT_FINGERPRINT_KEY:
+        is_valid, reason = verify_client_fingerprint_signature(
+            system_uuid=body.device_fingerprint.system_uuid,
+            bios_serial=body.device_fingerprint.bios_serial,
+            motherboard_serial=body.device_fingerprint.motherboard_serial,
+            cpu_id=body.device_fingerprint.cpu_id,
+            hardware_id=body.device_fingerprint.hardware_id,
+            signature=body.device_fingerprint.client_signature,
+            timestamp=body.device_fingerprint.client_sig_timestamp,
+            client_key=app_settings.CLIENT_FINGERPRINT_KEY,
+        )
+        if not is_valid:
+            await db.rollback()
+            logger.warning(f"Client fingerprint verification failed for signup: {reason}")
+            raise HTTPException(401, detail="Device verification failed")
 
     # Step 2: Compute fingerprint hash from 4 core device identifiers
     device_fingerprint_hash = compute_device_fingerprint(
@@ -461,6 +483,33 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
                 source_ip=ip,
                 endpoint="/api/auth/login",
                 details=f"Device fingerprint verification failed: {reason}",
+                device_id=body.device_fingerprint.hardware_id,
+            ))
+            raise HTTPException(401, detail="Device verification failed")
+
+    # ANTI-TAMPER: Verify the Rust-signed client signature over the raw components.
+    # Proves the hardware IDs weren't altered in the JS layer before submission.
+    # Only enforced when the client sends one (old exe versions don't).
+    if body.device_fingerprint.client_signature and app_settings.CLIENT_FINGERPRINT_KEY:
+        is_valid, reason = verify_client_fingerprint_signature(
+            system_uuid=body.device_fingerprint.system_uuid,
+            bios_serial=body.device_fingerprint.bios_serial,
+            motherboard_serial=body.device_fingerprint.motherboard_serial,
+            cpu_id=body.device_fingerprint.cpu_id,
+            hardware_id=body.device_fingerprint.hardware_id,
+            signature=body.device_fingerprint.client_signature,
+            timestamp=body.device_fingerprint.client_sig_timestamp,
+            client_key=app_settings.CLIENT_FINGERPRINT_KEY,
+        )
+        if not is_valid:
+            import asyncio as _asyncio
+            ip = get_client_ip(request)
+            _asyncio.create_task(log_security_alert(
+                alert_type="tampered_components",
+                severity="high",
+                source_ip=ip,
+                endpoint="/api/auth/login",
+                details=f"Client fingerprint component verification failed: {reason}",
                 device_id=body.device_fingerprint.hardware_id,
             ))
             raise HTTPException(401, detail="Device verification failed")

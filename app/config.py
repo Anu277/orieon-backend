@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # MUST be set in production .env, different from other keys
     HMAC_DEVICE_KEY: str = "change-me-device-hmac-key"
 
+    # Client fingerprint verification key — same value is embedded (XOR-split) in the
+    # Tauri Rust binary (src-tauri/src/device_fingerprint.rs). Rust signs the raw
+    # hardware components with it; backend verifies to detect JS-layer tampering.
+    # Empty = verification skipped (old clients don't send client_signature).
+    CLIENT_FINGERPRINT_KEY: str = ""
+
     # Cloudflare cache purge credentials — for purging /api/plans cache when pricing changes
     # Zone ID = account's zone ID for api.orieon.in
     # Purge Token = API token with cache purge permission (create in Cloudflare dashboard)

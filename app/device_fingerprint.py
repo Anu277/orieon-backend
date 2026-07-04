@@ -156,6 +156,54 @@ def verify_hardware_id_signature(
     return True, "OK"
 
 
+def verify_client_fingerprint_signature(
+    system_uuid: str,
+    bios_serial: str,
+    motherboard_serial: str,
+    cpu_id: str,
+    hardware_id: str,
+    signature: str,
+    timestamp: int,
+    client_key: str,
+    max_age_seconds: int = 300,
+) -> tuple[bool, str]:
+    """
+    Verify the HMAC the Tauri Rust binary computed over the RAW hardware
+    components. This proves the components reaching the backend are the ones
+    the native layer read — a user editing them in the WebView/JS layer (or
+    via a proxy) invalidates the signature.
+
+    Message format (must match src-tauri/src/device_fingerprint.rs):
+        system_uuid:bios_serial:motherboard_serial:cpu_id:hardware_id:timestamp
+
+    Window is 300s (vs 60s for the backend-issued signature) because this is
+    signed once when hardware info is gathered, before the login round-trips.
+    """
+    now = int(datetime.now(timezone.utc).timestamp())
+    age = abs(now - timestamp)
+    if age > max_age_seconds:
+        reason = f"Client signature expired: {age}s old (max {max_age_seconds}s)"
+        logger.warning(f"Client fingerprint signature check failed: {reason}")
+        return False, reason
+
+    message = f"{system_uuid}:{bios_serial}:{motherboard_serial}:{cpu_id}:{hardware_id}:{timestamp}"
+    try:
+        expected = hmac.new(
+            client_key.encode(),
+            message.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+    except Exception as e:
+        logger.error(f"Failed to compute client fingerprint HMAC: {e}")
+        return False, "Client signature verification error"
+
+    if not hmac.compare_digest(signature, expected):
+        logger.warning("Client fingerprint signature mismatch — possible component tampering")
+        return False, "Invalid client fingerprint signature"
+
+    return True, "OK"
+
+
 def is_same_device_fingerprint(
     stored: dict,
     current: dict,
