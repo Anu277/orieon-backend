@@ -511,6 +511,29 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
     if not user:
         raise HTTPException(404, "User not found")
 
+    # Prevent double-paying: block a new order if the user already holds an
+    # active (non-revoked, unexpired) premium license. The frontend already
+    # surfaces "already_subscribed", but this enforces it server-side so a
+    # direct API call or a UI race can't create a second overlapping order.
+    active_lic_result = await db.execute(
+        select(License)
+        .where(
+            License.user_id == user.id,
+            License.is_revoked == False,
+            License.tier == "premium",
+            License.expires_at > datetime.now(timezone.utc),
+        )
+        .order_by(License.expires_at.desc())
+    )
+    active_lic = active_lic_result.scalars().first()
+    if active_lic:
+        days_left = (active_lic.expires_at - datetime.now(timezone.utc)).days
+        raise HTTPException(
+            409,
+            detail=f"You already have an active Premium subscription ({days_left} days remaining). "
+                   f"A new payment is not needed.",
+        )
+
     ip = _get_client_ip(request)
     geo = await _resolve_geo(request)
     pricing = get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False))
@@ -809,6 +832,27 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(404, "User not found")
+
+    # Prevent double-paying: block if the user already holds an active premium
+    # license (same guard as the Razorpay path).
+    active_lic_result = await db.execute(
+        select(License)
+        .where(
+            License.user_id == user.id,
+            License.is_revoked == False,
+            License.tier == "premium",
+            License.expires_at > datetime.now(timezone.utc),
+        )
+        .order_by(License.expires_at.desc())
+    )
+    active_lic = active_lic_result.scalars().first()
+    if active_lic:
+        days_left = (active_lic.expires_at - datetime.now(timezone.utc)).days
+        raise HTTPException(
+            409,
+            detail=f"You already have an active Premium subscription ({days_left} days remaining). "
+                   f"A new payment is not needed.",
+        )
 
     ip = _get_client_ip(request)
     geo = await _resolve_geo(request)
@@ -1282,7 +1326,7 @@ async def checkout_page(token: str = "", plan: str = ""):
   .warn-text{{font-size:11px;color:#666;line-height:1.6;}}
   .vpn-notice{{background:#1a1a0a;border:1px solid #3a3a1a;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:11px;color:#888;line-height:1.6;}}
   .state{{text-align:center;padding:60px 20px;max-width:380px;}}
-  .state-icon{{font-size:36px;margin-bottom:14px;}}
+  .state-icon{{margin-bottom:14px;display:flex;justify-content:center;}}
   .state-title{{font-size:17px;font-weight:600;color:#e8e8e8;margin-bottom:6px;}}
   .state-sub{{font-size:12px;color:#555;line-height:1.7;}}
   .spinner{{display:inline-block;width:16px;height:16px;border:2px solid rgba(255,255,255,.15);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:6px;}}
@@ -1447,8 +1491,17 @@ async function init() {{
   }}
 }}
 
+function stateIconSvg(icon) {{
+  // Map the legacy glyph args to clean inline SVGs (no emoji).
+  if (icon === '✓' || icon === 'success') {{
+    return '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 12l2.5 2.5L16 9"></path></svg>';
+  }}
+  // default: warning / error
+  return '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>';
+}}
+
 function showState(icon, title, sub) {{
-  document.getElementById('app').innerHTML = `<div class="state"><div class="state-icon">${{icon}}</div><div class="state-title">${{title}}</div><div class="state-sub">${{sub}}</div></div>`;
+  document.getElementById('app').innerHTML = `<div class="state"><div class="state-icon">${{stateIconSvg(icon)}}</div><div class="state-title">${{title}}</div><div class="state-sub">${{sub}}</div></div>`;
 }}
 
 function renderCheckout() {{
@@ -1642,7 +1695,7 @@ async function startPayment() {{
               return tryVerify();
             }}
             btn.disabled = false;
-            btn.innerHTML = '⚠ Could not reach server — your payment is safe<br><small style="font-weight:400;font-size:10px;opacity:.7">Payment ID: ' + response.razorpay_payment_id + ' — restart the app, your license will load automatically.</small>';
+            btn.innerHTML = 'Could not reach server — your payment is safe<br><small style="font-weight:400;font-size:10px;opacity:.7">Payment ID: ' + response.razorpay_payment_id + ' — restart the app, your license will load automatically.</small>';
           }}
         }};
         await tryVerify();
