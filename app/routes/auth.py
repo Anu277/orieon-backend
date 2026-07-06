@@ -459,7 +459,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             source_ip=ip,
             endpoint="/api/auth/login",
             details=f"Failed login attempt",
-            device_id=body.hardware_id,  # traceable to a device (NOT request_body — that holds the password)
+            device_id=body.device_fingerprint.hardware_id,  # traceable to a device (NOT request_body — that holds the password)
         ))
         raise HTTPException(401, "Invalid credentials")
 
@@ -553,7 +553,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         # Also cap how many distinct accounts can share the same physical machine
         max_trial_devices = await get_max_trial_devices(db)
         hw_account_count_result = await db.execute(
-            select(func.count()).select_from(Device).where(Device.hardware_id == body.hardware_id)
+            select(func.count()).select_from(Device).where(Device.hardware_id == body.device_fingerprint.hardware_id)
         )
         hw_account_count = hw_account_count_result.scalar()
         if hw_account_count >= max_trial_devices:
@@ -707,7 +707,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             }
             logger.info(
                 f"[login] Auto-issued {new_lic.tier} license for account-level "
-                f"entitlement on new device user={user.id} hw={body.hardware_id}"
+                f"entitlement on new device user={user.id} hw={body.device_fingerprint.hardware_id}"
             )
 
     # New device: email fires after user names/skips the device (update-device-name / skip-device-name)
