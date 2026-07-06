@@ -1,10 +1,17 @@
 """Add device fingerprinting fields to Device table.
 
 Revision ID: 0004
-Revises: 0003
+Revises: a9f67a4f627b
 Create Date: 2026-06-28
 
 This migration adds fields for smart device fingerprinting and HMAC signature verification.
+
+NOTE: down_revision originally said '0003', a revision ID that never existed in
+this repo's actual migration chain (likely a stale placeholder from local dev).
+That broke Alembic's revision graph entirely, so `alembic upgrade head` couldn't
+run at all — which is why this migration was never applied to production despite
+the app code (Device model, login/signup) expecting these columns to exist.
+Corrected to chain onto the real head, a9f67a4f627b.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -12,7 +19,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision = '0004'
-down_revision = '0003'
+down_revision = 'a9f67a4f627b'
 branch_labels = None
 depends_on = None
 
