@@ -50,6 +50,8 @@ class User(Base):
     device_removal_locked_until = Column(DateTime(timezone=True), nullable=True)  # set after admin removes a device
     free_trial_used = Column(Boolean, default=False)  # set True once free_trial license issued; never reset
     has_ever_paid = Column(Boolean, default=False)    # set True once any payment captured; never reset
+    terms_accepted_at = Column(DateTime(timezone=True), nullable=True)  # consent timestamp (DPDPA)
+    terms_version = Column(String(20), nullable=True)  # policy version string accepted, e.g. "2026-07"
     created_at = Column(DateTime(timezone=True), default=utcnow)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

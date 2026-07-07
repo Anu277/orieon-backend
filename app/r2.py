@@ -1,14 +1,33 @@
 """Cloudflare R2 upload helper using boto3 S3-compatible API."""
 
 import base64
-import mimetypes
+import io
+import logging
 import uuid
 from datetime import datetime, timezone
 
 import boto3
 from botocore.config import Config
+from PIL import Image, UnidentifiedImageError
 
 from .config import settings
+
+logger = logging.getLogger("orieon.r2")
+
+# Hard caps — reject anything outside these before touching the decoder.
+_MAX_UPLOAD_BYTES = 5 * 1024 * 1024      # 5MB, matches the old raw-byte limit
+_MAX_DIMENSION_PX = 8000                  # guards against decompression-bomb-style images
+_MAX_PIXELS = 40_000_000                  # ~40MP — belt-and-suspenders on top of the dimension cap
+
+# Only these formats are accepted; each maps to the extension/MIME we re-encode as.
+# Re-encoding (not just re-saving the original bytes) strips any non-image payload
+# that might be appended to or hidden inside a polyglot file.
+_ALLOWED_FORMATS = {
+    "PNG": ("png", "image/png"),
+    "JPEG": ("jpg", "image/jpeg"),
+    "WEBP": ("webp", "image/webp"),
+    "GIF": ("gif", "image/gif"),
+}
 
 
 def _client():
@@ -22,35 +41,83 @@ def _client():
     )
 
 
+def _decode_and_validate_image(raw_bytes: bytes) -> tuple[bytes, str, str] | None:
+    """
+    Verify `raw_bytes` is a genuine, safely-sized image and re-encode it clean.
+
+    Never trusts the client-supplied MIME/extension — Pillow inspects the actual
+    file signature/structure. Re-encoding (rather than re-uploading the original
+    bytes) means any trailing/embedded non-image data (e.g. a polyglot PNG+ZIP,
+    or an executable appended after a valid image header) is discarded, since
+    only the decoded pixel data is ever written back out.
+
+    Returns (clean_bytes, extension, mime_type) or None if the input isn't a
+    valid, safely-sized image in an allowed format.
+    """
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            fmt = img.format
+            if fmt not in _ALLOWED_FORMATS:
+                logger.warning(f"Rejected image upload: unsupported format {fmt!r}")
+                return None
+
+            width, height = img.size
+            if width > _MAX_DIMENSION_PX or height > _MAX_DIMENSION_PX or width * height > _MAX_PIXELS:
+                logger.warning(f"Rejected image upload: dimensions {width}x{height} exceed limits")
+                return None
+
+            # verify() fully parses the file to confirm it isn't truncated/corrupt.
+            # Must re-open afterwards — verify() invalidates the image for further use.
+            img.verify()
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            ext, mime = _ALLOWED_FORMATS[fmt]
+            out = io.BytesIO()
+            if fmt == "JPEG":
+                img.convert("RGB").save(out, format="JPEG", quality=90)
+            elif fmt == "GIF":
+                # Preserve animation instead of collapsing to a single frame.
+                img.save(out, format="GIF", save_all=True)
+            else:
+                img.save(out, format=fmt)
+            return out.getvalue(), ext, mime
+
+    except (UnidentifiedImageError, OSError, ValueError) as e:
+        logger.warning(f"Rejected image upload: failed to decode as image ({e})")
+        return None
+
+
 def upload_base64_image(b64_data: str, folder: str = "issues") -> str | None:
     """
     Upload a base64-encoded image to R2. Returns the public URL or None on failure.
     Accepts both raw base64 and data URI format (data:image/png;base64,...).
+
+    The payload is decoded and re-encoded via Pillow before upload — this
+    confirms it's a genuine image (not an executable or arbitrary file renamed
+    with an image MIME type) and strips any data hidden outside the actual
+    pixel content. The client-claimed MIME type is never trusted directly.
     """
     if not settings.R2_ACCESS_KEY_ID or not settings.R2_BUCKET_NAME:
         return None
 
     try:
-        # Strip data URI prefix if present
+        # Strip data URI prefix if present — the MIME type here is just a hint
+        # for the client; validation below is based on the decoded bytes, not this.
         if "," in b64_data:
-            header, b64_data = b64_data.split(",", 1)
-            # Extract mime type from header e.g. "data:image/png;base64"
-            mime = header.split(":")[1].split(";")[0] if ":" in header else "image/jpeg"
-        else:
-            mime = "image/jpeg"
+            _, b64_data = b64_data.split(",", 1)
 
-        image_bytes = base64.b64decode(b64_data)
+        raw_bytes = base64.b64decode(b64_data, validate=True)
 
-        # Limit to 5MB
-        if len(image_bytes) > 5 * 1024 * 1024:
+        if len(raw_bytes) > _MAX_UPLOAD_BYTES:
             return None
 
-        ext = mimetypes.guess_extension(mime) or ".jpg"
-        if ext == ".jpe":
-            ext = ".jpg"
+        validated = _decode_and_validate_image(raw_bytes)
+        if validated is None:
+            return None
+        image_bytes, ext, mime = validated
 
         date_prefix = datetime.now(timezone.utc).strftime("%Y/%m")
-        key = f"{folder}/{date_prefix}/{uuid.uuid4().hex}{ext}"
+        key = f"{folder}/{date_prefix}/{uuid.uuid4().hex}.{ext}"
 
         _client().put_object(
             Bucket=settings.R2_BUCKET_NAME,
@@ -62,5 +129,6 @@ def upload_base64_image(b64_data: str, folder: str = "issues") -> str | None:
         base_url = settings.R2_PUBLIC_URL.rstrip("/")
         return f"{base_url}/{key}"
 
-    except Exception:
+    except Exception as e:
+        logger.warning(f"Image upload failed: {e}")
         return None

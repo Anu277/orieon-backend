@@ -8,6 +8,10 @@ from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger("orieon.auth")
 
+# Bump this whenever the Terms of Service / Privacy Policy materially change,
+# so existing users' recorded consent can be tracked against the version they agreed to.
+CURRENT_TERMS_VERSION = "2026-07"
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
@@ -75,6 +79,7 @@ class SignupRequest(BaseModel):
     device_fingerprint: DeviceFingerprint = DeviceFingerprint()
     device_info: DeviceInfo = DeviceInfo()
     personality: str = "friendly"  # friendly, genz, hype, witty, chill
+    terms_accepted: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -174,6 +179,9 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
             raise HTTPException(409, "unverified_resent")
         raise HTTPException(409, "Email already exists")
 
+    if not body.terms_accepted:
+        raise HTTPException(422, "You must accept the Terms of Service and Privacy Policy to create an account.")
+
     if len(body.password) < app_settings.MIN_PASSWORD_LENGTH:
         raise HTTPException(422, f"Password must be at least {app_settings.MIN_PASSWORD_LENGTH} characters")
     if app_settings.REQUIRE_PASSWORD_UPPERCASE and not re.search(r'[A-Z]', body.password):
@@ -201,6 +209,8 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
         geo_country=geo.get("country_code", ""),
         geo_city=geo.get("city", ""),
         personality=body.personality if body.personality in ('friendly', 'genz', 'hype', 'witty', 'chill') else 'friendly',
+        terms_accepted_at=datetime.now(timezone.utc),
+        terms_version=CURRENT_TERMS_VERSION,
     )
     db.add(user)
     await db.flush()  # get user.id
