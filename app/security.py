@@ -19,6 +19,12 @@ from .models import SecurityAlert
 class RateLimitStore:
     def __init__(self):
         self._hits: dict[str, list[float]] = defaultdict(list)
+        # Largest window_seconds ever used for each key, so cleanup doesn't
+        # purge a key before its own window has actually elapsed (previously
+        # hardcoded to 1 hour, which silently broke every 24h+ limit —
+        # e.g. start-trial/feedback/telemetry — by forgetting hits after 1h
+        # of inactivity, letting the limit reset far earlier than intended).
+        self._windows: dict[str, float] = {}
         self._last_cleanup: float = time.time()
         self._cleanup_interval: float = 300.0  # Purge stale keys every 5 minutes
 
@@ -27,15 +33,20 @@ class RateLimitStore:
         if now - self._last_cleanup < self._cleanup_interval:
             return
         self._last_cleanup = now
-        # Remove keys whose most recent hit is older than 1 hour
-        stale_cutoff = now - 3600
-        stale_keys = [k for k, hits in self._hits.items() if not hits or hits[-1] < stale_cutoff]
+        # Remove keys whose most recent hit is older than that key's own window
+        # (not a fixed 1 hour — a 24h-window key must survive a full 24h idle).
+        stale_keys = [
+            k for k, hits in self._hits.items()
+            if not hits or hits[-1] < now - self._windows.get(k, 3600)
+        ]
         for k in stale_keys:
             del self._hits[k]
+            self._windows.pop(k, None)
 
     def check(self, key: str, max_requests: int, window_seconds: int) -> tuple[bool, int]:
         """Returns (allowed, retry_after_seconds). retry_after is 0 if allowed."""
         now = time.time()
+        self._windows[key] = max(self._windows.get(key, 0), window_seconds)
         self._maybe_cleanup(now)
         cutoff = now - window_seconds
         hits = self._hits[key]
@@ -74,6 +85,8 @@ def _build_rate_limits() -> dict[str, tuple[int, int]]:
         "/api/payment/create-order": (s.RL_PAYMENT_CREATE_MAX, s.RL_PAYMENT_CREATE_WINDOW),
         "/api/payment/verify": (s.RL_PAYMENT_VERIFY_MAX, s.RL_PAYMENT_VERIFY_WINDOW),
         "/api/payment/checkout-order": (s.RL_PAYMENT_CREATE_MAX, s.RL_PAYMENT_CREATE_WINDOW),
+        "/api/payment/checkout-token": (s.RL_PAYMENT_CREATE_MAX, s.RL_PAYMENT_CREATE_WINDOW),
+        "/api/payment/paddle/create-checkout": (s.RL_PAYMENT_CREATE_MAX, s.RL_PAYMENT_CREATE_WINDOW),
         "/api/payment/plans": (30, 60),        # 30 per minute per IP
         "/api/payment/exchange-token": (10, 300),
         "/api/telemetry/ping": (10, 60),           # 10 per minute per IP
@@ -90,6 +103,8 @@ def _build_device_rate_limits() -> dict[str, tuple[int, int]]:
         "/api/feedback": (s.RL_FEEDBACK_PER_DEVICE_MAX, s.RL_FEEDBACK_PER_DEVICE_WINDOW),
         "/api/issues": (s.RL_ISSUES_PER_DEVICE_MAX, s.RL_ISSUES_PER_DEVICE_WINDOW),
         "/api/telemetry/ping": (20, 3600),         # 20 pings per device per hour max
+        "/api/auth/signup": (s.RL_SIGNUP_PER_DEVICE_MAX, s.RL_SIGNUP_PER_DEVICE_WINDOW),
+        "/api/auth/login": (s.RL_LOGIN_PER_DEVICE_MAX, s.RL_LOGIN_PER_DEVICE_WINDOW),
     }
 
 
@@ -346,13 +361,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     headers={"Retry-After": str(retry_after)},
                 )
 
-        # ── Per-device rate limit (for endpoints that send device_id in body) ──
+        # ── Per-device rate limit (for endpoints that send device_id in body,
+        # or a nested device_fingerprint.hardware_id like signup/login) ──
         device_limit = get_device_rate_limits().get(path)
         if device_limit:
             try:
                 body_bytes = await request.body()
                 body_json = json.loads(body_bytes)
-                device_id = body_json.get("device_id", "")
+                device_id = body_json.get("device_id", "") or (
+                    body_json.get("device_fingerprint") or {}
+                ).get("hardware_id", "")
                 if device_id:
                     max_req, window = device_limit
                     dev_key = f"dev:{device_id}:{path}"

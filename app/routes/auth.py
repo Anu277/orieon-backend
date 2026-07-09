@@ -216,22 +216,31 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
     await db.flush()  # get user.id
 
     # Register device - WITH FINGERPRINTING
-    # Step 1: Verify HMAC signature (proves device ownership)
-    if body.device_fingerprint.hardware_id_signature:
-        is_valid, reason = verify_hardware_id_signature(
-            hardware_id=body.device_fingerprint.hardware_id,
-            signature=body.device_fingerprint.hardware_id_signature,
-            timestamp=body.device_fingerprint.hw_signature_timestamp,
-            hmac_key=app_settings.HMAC_DEVICE_KEY
-        )
-        if not is_valid:
-            await db.rollback()
-            logger.warning(f"Device verification failed for signup: {reason}")
-            raise HTTPException(401, detail=f"Device verification failed: {reason}")
+    # Step 1: Verify HMAC signature (proves device ownership) — REQUIRED, not optional.
+    # A missing signature is treated the same as an invalid one: it means the
+    # request didn't come from a genuine signed client (e.g. a hand-crafted API call).
+    if not body.device_fingerprint.hardware_id_signature:
+        await db.rollback()
+        logger.warning("Device verification failed for signup: missing signature")
+        raise HTTPException(401, detail="Device verification failed: missing signature")
+    is_valid, reason = verify_hardware_id_signature(
+        hardware_id=body.device_fingerprint.hardware_id,
+        signature=body.device_fingerprint.hardware_id_signature,
+        timestamp=body.device_fingerprint.hw_signature_timestamp,
+        hmac_key=app_settings.HMAC_DEVICE_KEY
+    )
+    if not is_valid:
+        await db.rollback()
+        logger.warning(f"Device verification failed for signup: {reason}")
+        raise HTTPException(401, detail=f"Device verification failed: {reason}")
 
     # Step 1b: Verify Rust-signed client signature over the raw components
-    # (anti-tamper — only enforced when the client sends one; old exes don't)
-    if body.device_fingerprint.client_signature and app_settings.CLIENT_FINGERPRINT_KEY:
+    # (anti-tamper) — REQUIRED, not optional, when the server has a key configured.
+    if app_settings.CLIENT_FINGERPRINT_KEY:
+        if not body.device_fingerprint.client_signature:
+            await db.rollback()
+            logger.warning("Client fingerprint verification failed for signup: missing signature")
+            raise HTTPException(401, detail="Device verification failed")
         is_valid, reason = verify_client_fingerprint_signature(
             system_uuid=body.device_fingerprint.system_uuid,
             bios_serial=body.device_fingerprint.bios_serial,
@@ -476,31 +485,56 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     if not user.email_verified:
         raise HTTPException(403, "Email not verified")
 
-    # DEVICE FINGERPRINTING: Verify HMAC signature (proves device ownership)
-    if body.device_fingerprint.hardware_id_signature:
-        is_valid, reason = verify_hardware_id_signature(
-            hardware_id=body.device_fingerprint.hardware_id,
-            signature=body.device_fingerprint.hardware_id_signature,
-            timestamp=body.device_fingerprint.hw_signature_timestamp,
-            hmac_key=app_settings.HMAC_DEVICE_KEY
-        )
-        if not is_valid:
-            import asyncio as _asyncio
-            ip = get_client_ip(request)
-            _asyncio.create_task(log_security_alert(
-                alert_type="tampered_signature",
-                severity="high",
-                source_ip=ip,
-                endpoint="/api/auth/login",
-                details=f"Device fingerprint verification failed: {reason}",
-                device_id=body.device_fingerprint.hardware_id,
-            ))
-            raise HTTPException(401, detail="Device verification failed")
+    # DEVICE FINGERPRINTING: Verify HMAC signature (proves device ownership) — REQUIRED.
+    # A missing signature means the request didn't come from a genuine signed
+    # client (e.g. a hand-crafted API call bypassing the app entirely).
+    if not body.device_fingerprint.hardware_id_signature:
+        import asyncio as _asyncio
+        ip = get_client_ip(request)
+        _asyncio.create_task(log_security_alert(
+            alert_type="tampered_signature",
+            severity="high",
+            source_ip=ip,
+            endpoint="/api/auth/login",
+            details="Device fingerprint verification failed: missing signature",
+            device_id=body.device_fingerprint.hardware_id,
+        ))
+        raise HTTPException(401, detail="Device verification failed")
+    is_valid, reason = verify_hardware_id_signature(
+        hardware_id=body.device_fingerprint.hardware_id,
+        signature=body.device_fingerprint.hardware_id_signature,
+        timestamp=body.device_fingerprint.hw_signature_timestamp,
+        hmac_key=app_settings.HMAC_DEVICE_KEY
+    )
+    if not is_valid:
+        import asyncio as _asyncio
+        ip = get_client_ip(request)
+        _asyncio.create_task(log_security_alert(
+            alert_type="tampered_signature",
+            severity="high",
+            source_ip=ip,
+            endpoint="/api/auth/login",
+            details=f"Device fingerprint verification failed: {reason}",
+            device_id=body.device_fingerprint.hardware_id,
+        ))
+        raise HTTPException(401, detail="Device verification failed")
 
     # ANTI-TAMPER: Verify the Rust-signed client signature over the raw components.
     # Proves the hardware IDs weren't altered in the JS layer before submission.
-    # Only enforced when the client sends one (old exe versions don't).
-    if body.device_fingerprint.client_signature and app_settings.CLIENT_FINGERPRINT_KEY:
+    # REQUIRED when the server has a key configured.
+    if app_settings.CLIENT_FINGERPRINT_KEY:
+        if not body.device_fingerprint.client_signature:
+            import asyncio as _asyncio
+            ip = get_client_ip(request)
+            _asyncio.create_task(log_security_alert(
+                alert_type="tampered_components",
+                severity="high",
+                source_ip=ip,
+                endpoint="/api/auth/login",
+                details="Client fingerprint component verification failed: missing signature",
+                device_id=body.device_fingerprint.hardware_id,
+            ))
+            raise HTTPException(401, detail="Device verification failed")
         is_valid, reason = verify_client_fingerprint_signature(
             system_uuid=body.device_fingerprint.system_uuid,
             bios_serial=body.device_fingerprint.bios_serial,

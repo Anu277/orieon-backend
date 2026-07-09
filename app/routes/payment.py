@@ -346,6 +346,15 @@ async def create_checkout_token(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_app_client),
 ):
+    # Rate limit: 10 checkout attempts per user per hour (payment endpoints had
+    # no rate limiting at all before — this is the first authenticated step in
+    # the whole payment flow, so gating it here covers checkout-order too)
+    from ..security import rate_store
+    rl_key = f"checkout-token:{current_user.id}"
+    allowed, retry_after = rate_store.check(rl_key, 10, 3600)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Too many checkout attempts. Try again in {retry_after}s.")
+
     token = secrets.token_urlsafe(48)
     expires = datetime.now(timezone.utc) + timedelta(minutes=5)
     ct = CheckoutToken(token=token, user_id=current_user.id, device_id=body.hardware_id, expires_at=expires)

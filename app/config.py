@@ -138,8 +138,12 @@ class Settings(BaseSettings):
     # Format: max_requests, window_seconds
     RL_SIGNUP_MAX: int = 10
     RL_SIGNUP_WINDOW: int = 300
+    RL_SIGNUP_PER_DEVICE_MAX: int = 5
+    RL_SIGNUP_PER_DEVICE_WINDOW: int = 86400
     RL_LOGIN_MAX: int = 20
     RL_LOGIN_WINDOW: int = 300
+    RL_LOGIN_PER_DEVICE_MAX: int = 15
+    RL_LOGIN_PER_DEVICE_WINDOW: int = 300
     RL_VERIFY_EMAIL_MAX: int = 10
     RL_VERIFY_EMAIL_WINDOW: int = 300
     RL_VERIFY_EMAIL_PER_EMAIL_MAX: int = 5
