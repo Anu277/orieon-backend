@@ -1,6 +1,7 @@
 """Shared dependencies for route injection."""
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -11,6 +12,8 @@ from .config import settings
 from .database import get_db
 from .license_utils import verify_session_token
 from .models import AdminAuditLog, AdminSession, Setting, User
+
+logger = logging.getLogger("orieon.deps")
 
 
 async def get_current_user(

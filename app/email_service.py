@@ -330,8 +330,8 @@ async def send_contact_email(sender_name: str, sender_email: str, message: str) 
     from email.mime.multipart import MIMEMultipart
     from email.mime.text import MIMEText
 
-    gmail_user = "anurag.bheemani.build@gmail.com"
-    gmail_app_password = "hjsa vjue iueo xabt"
+    gmail_user = settings.GMAIL_USER
+    gmail_app_password = settings.GMAIL_APP_PASSWORD
 
     left = f"""
       <p style="margin:0 0 16px;font-size:14px;color:#555;">A message was sent via the Orieon contact form.</p>
