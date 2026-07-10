@@ -69,19 +69,20 @@ class Device(Base):
 
     # ── Hardware Fingerprinting (Smart Device Identification) ──
     # Core identifiers for device fingerprinting (stable, don't change on repairs)
-    system_uuid = Column(String(100), default="")  # DMI UUID from BIOS
+    system_uuid = Column(String(100), default="")  # SMBIOS UUID (Win32_ComputerSystemProduct.UUID)
     bios_serial = Column(String(100), default="")  # BIOS/UEFI serial number
-    motherboard_serial = Column(String(100), default="")  # Physical motherboard serial
-    cpu_id = Column(String(100), default="")  # Processor CPUID
+    baseboard_serial = Column(String(100), default="")  # Motherboard serial ("NONE" if OEM placeholder)
+    machine_guid = Column(String(100), default="")  # Windows-install-persistent GUID (HKLM...MachineGuid)
+    cpu_model = Column(String(200), default="")  # CPU brand string
     tpm_ek_hash = Column(String(256), nullable=True)  # TPM endorsement key hash (optional)
 
     # Fingerprint hash (SHA256 of stable identifiers)
-    device_fingerprint = Column(String(64), default="")  # SHA256(uuid + bios + mb + cpu)
+    device_fingerprint = Column(String(64), default="")  # SHA256(bios|cpu|guid|uuid|baseboard)
     fingerprint_verified = Column(Boolean, default=False)  # Is fingerprint HMAC verified?
     fingerprint_verified_at = Column(DateTime(timezone=True), nullable=True)  # When verified
 
     # Component tracking (store all IDs for smart matching)
-    fingerprint_components = Column(JSONB, nullable=True)  # JSON: {system_uuid, bios_serial, motherboard_serial, cpu_id, tpm_ek_hash}
+    fingerprint_components = Column(JSONB, nullable=True)  # JSON: {bios_serial, cpu_model, machine_guid, system_uuid, baseboard_serial}
 
     # ── Hardware ID Security ──
     # HMAC signature to prove device ownership
@@ -90,8 +91,6 @@ class Device(Base):
     hw_signature_verified = Column(Boolean, default=False)  # Is signature HMAC verified?
 
     # ── Device Information (System Specs) ──
-    os_machine_guid = Column(String(100), default="")  # Windows Machine GUID
-    cpu_model = Column(String(200), default="")
     gpu_name = Column(String(200), default="")
     ram_mb = Column(Integer, default=0)
 

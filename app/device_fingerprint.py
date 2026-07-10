@@ -16,11 +16,13 @@ class DeviceFingerprintRequest(BaseModel):
 
     hardware_id: str = Field(..., min_length=8, max_length=128)
 
-    # 4 core hardware identifiers (every device has these)
-    system_uuid: str = Field(default="", max_length=128)
+    # 5 core hardware identifiers (must match src-tauri/src/device_fingerprint.rs
+    # and core/hw_fingerprint.cpp exactly — same names, same order, same "|" separator)
     bios_serial: str = Field(default="", max_length=128)
-    motherboard_serial: str = Field(default="", max_length=128)
-    cpu_id: str = Field(default="", max_length=128)
+    cpu_model: str = Field(default="", max_length=256)
+    machine_guid: str = Field(default="", max_length=128)
+    system_uuid: str = Field(default="", max_length=128)
+    baseboard_serial: str = Field(default="", max_length=128)
 
     # Hardware ID HMAC signature
     hardware_id_signature: str = Field(default="", max_length=256)  # HMAC-SHA256
@@ -28,8 +30,6 @@ class DeviceFingerprintRequest(BaseModel):
 
     # System info (for records/diagnostics)
     device_name: str = Field(default="", max_length=128)
-    os_machine_guid: str = Field(default="", max_length=128)
-    cpu_model: str = Field(default="", max_length=256)
     gpu_name: str = Field(default="", max_length=256)
     ram_mb: int = Field(default=0, ge=0, le=2_097_152)
 
@@ -37,61 +37,43 @@ class DeviceFingerprintRequest(BaseModel):
 class DeviceFingerprintData(BaseModel):
     """Device fingerprint data model for database storage."""
 
-    # 4 core hardware identifiers (for fingerprinting)
-    system_uuid: str
     bios_serial: str
-    motherboard_serial: str
-    cpu_id: str
+    cpu_model: str
+    machine_guid: str
+    system_uuid: str
+    baseboard_serial: str
 
-    # Fingerprint hash (32 characters, 128-bit security)
-    device_fingerprint: str  # SHA256 first 32 chars
+    device_fingerprint: str  # SHA256 hex digest
     fingerprint_verified: bool = False
     fingerprint_verified_at: Optional[datetime] = None
-    fingerprint_components: dict  # JSON store of 4 core components
+    fingerprint_components: dict  # JSON store of the 5 core components
 
 
 def compute_device_fingerprint(
-    system_uuid: str,
     bios_serial: str,
-    motherboard_serial: str,
-    cpu_id: str,
+    cpu_model: str,
+    machine_guid: str,
+    system_uuid: str,
+    baseboard_serial: str,
 ) -> str:
     """
-    Compute 32-character device fingerprint from 4 core stable hardware identifiers.
+    Compute device fingerprint from 5 core stable hardware identifiers.
 
-    Every device has these 4:
-    1. system_uuid: DMI UUID from BIOS
-    2. bios_serial: BIOS serial number
-    3. motherboard_serial: Physical motherboard serial
-    4. cpu_id: Processor CPUID
+    - bios_serial: BIOS serial number
+    - cpu_model: CPU brand string
+    - machine_guid: Windows-install-persistent GUID
+    - system_uuid: SMBIOS UUID (Win32_ComputerSystemProduct.UUID)
+    - baseboard_serial: motherboard serial, or "NONE" if the OEM value is a placeholder
 
-    These identifiers survive:
-    - SSD/HDD replacement
-    - RAM upgrades
-    - Windows reinstall
-    - BIOS updates (mostly)
-    - GPU replacement
-    - Ethernet adapter replacement
-
-    Args:
-        system_uuid: DMI UUID from BIOS
-        bios_serial: BIOS serial number
-        motherboard_serial: Physical motherboard serial
-        cpu_id: Processor CPUID
+    Message format (must match src-tauri/src/device_fingerprint.rs and
+    core/hw_fingerprint.cpp): bios_serial|cpu_model|machine_guid|system_uuid|baseboard_serial
 
     Returns:
-        32-character hex string (128-bit SHA256 hash, bounded generation)
+        64-character hex string (256-bit SHA256 hash)
     """
-    # Combine 4 core identifiers
-    components = f"{system_uuid}:{bios_serial}:{motherboard_serial}:{cpu_id}"
-
-    # Compute SHA256 hash (always 64 hex characters = 256-bit)
-    full_hash = hashlib.sha256(components.encode()).hexdigest()
-
-    # Return full 64 characters for maximum collision resistance
-    # 256-bit security: ~2^256 combinations (impossible to brute force)
-    # Storage: 64 chars = 32 bytes per device (negligible cost)
-    return full_hash
+    baseboard = baseboard_serial if baseboard_serial else "NONE"
+    components = f"{bios_serial}|{cpu_model}|{machine_guid}|{system_uuid}|{baseboard}"
+    return hashlib.sha256(components.encode()).hexdigest()
 
 
 def verify_hardware_id_signature(
@@ -157,10 +139,11 @@ def verify_hardware_id_signature(
 
 
 def verify_client_fingerprint_signature(
-    system_uuid: str,
     bios_serial: str,
-    motherboard_serial: str,
-    cpu_id: str,
+    cpu_model: str,
+    machine_guid: str,
+    system_uuid: str,
+    baseboard_serial: str,
     hardware_id: str,
     signature: str,
     timestamp: int,
@@ -174,7 +157,7 @@ def verify_client_fingerprint_signature(
     via a proxy) invalidates the signature.
 
     Message format (must match src-tauri/src/device_fingerprint.rs):
-        system_uuid:bios_serial:motherboard_serial:cpu_id:hardware_id:timestamp
+        bios_serial|cpu_model|machine_guid|system_uuid|baseboard_serial|hardware_id|timestamp
 
     Window is 300s (vs 60s for the backend-issued signature) because this is
     signed once when hardware info is gathered, before the login round-trips.
@@ -186,7 +169,8 @@ def verify_client_fingerprint_signature(
         logger.warning(f"Client fingerprint signature check failed: {reason}")
         return False, reason
 
-    message = f"{system_uuid}:{bios_serial}:{motherboard_serial}:{cpu_id}:{hardware_id}:{timestamp}"
+    baseboard = baseboard_serial if baseboard_serial else "NONE"
+    message = f"{bios_serial}|{cpu_model}|{machine_guid}|{system_uuid}|{baseboard}|{hardware_id}|{timestamp}"
     try:
         expected = hmac.new(
             client_key.encode(),
@@ -213,65 +197,67 @@ def is_same_device_fingerprint(
     Determine if current fingerprint matches stored fingerprint (smart matching).
 
     Allows for:
-    - BIOS updates (BIOS serial changes, rest same)
-    - Partial identification (UUID + MB serial match)
+    - Windows reinstall (machine_guid changes, physical hardware fields stay same)
+    - BIOS updates (bios_serial changes, rest stays same)
+    - Partial identification (system_uuid + baseboard_serial match)
 
     Args:
         stored: Stored device fingerprint components
         current: Current device fingerprint components
-        allow_partial_match: Allow UUID+MB match even if other fields differ
+        allow_partial_match: Allow UUID+baseboard match even if other fields differ
 
     Returns:
         Tuple of (is_same_device: bool, reason: str)
     """
-    # Extract core identifiers
-    stored_uuid = stored.get("system_uuid", "")
     stored_bios = stored.get("bios_serial", "")
-    stored_mb = stored.get("motherboard_serial", "")
-    stored_cpu = stored.get("cpu_id", "")
-    stored_tpm = stored.get("tpm_ek_hash")
+    stored_cpu = stored.get("cpu_model", "")
+    stored_guid = stored.get("machine_guid", "")
+    stored_uuid = stored.get("system_uuid", "")
+    stored_baseboard = stored.get("baseboard_serial", "")
 
-    current_uuid = current.get("system_uuid", "")
     current_bios = current.get("bios_serial", "")
-    current_mb = current.get("motherboard_serial", "")
-    current_cpu = current.get("cpu_id", "")
-    current_tpm = current.get("tpm_ek_hash")
+    current_cpu = current.get("cpu_model", "")
+    current_guid = current.get("machine_guid", "")
+    current_uuid = current.get("system_uuid", "")
+    current_baseboard = current.get("baseboard_serial", "")
 
     # Check 1: All core identifiers match (perfect match)
-    if (stored_uuid == current_uuid and
-        stored_bios == current_bios and
-        stored_mb == current_mb and
-        stored_cpu == current_cpu):
+    if (stored_bios == current_bios and
+        stored_cpu == current_cpu and
+        stored_guid == current_guid and
+        stored_uuid == current_uuid and
+        stored_baseboard == current_baseboard):
         return True, "EXACT_MATCH"
 
-    # Check 2: Core three match (UUID + BIOS + MB, even if TPM/CPU differ)
-    # This handles BIOS updates where TPM or CPU detection might change
-    if (stored_uuid == current_uuid and
-        stored_bios == current_bios and
-        stored_mb == current_mb):
-        return True, "CORE_MATCH"
+    # Check 2: Physical-hardware fields match even if machine_guid differs
+    # (Windows reinstall — machine_guid is OS-install-scoped, not hardware-scoped)
+    if (stored_bios == current_bios and
+        stored_uuid == current_uuid and
+        stored_baseboard == current_baseboard):
+        return True, "REINSTALL_MATCH"
 
-    # Check 3: Motherboard + UUID match (BIOS factory reset scenario)
+    # Check 3: UUID + baseboard match (BIOS update scenario)
     if allow_partial_match:
-        if stored_mb == current_mb and stored_uuid == current_uuid:
-            return True, "MOTHERBOARD_MATCH"
+        if stored_uuid == current_uuid and stored_baseboard == current_baseboard:
+            return True, "PARTIAL_MATCH"
 
-    # No match - different device
     return False, "NO_MATCH_DIFFERENT_DEVICE"
 
 
 def build_fingerprint_components(
-    system_uuid: str = "",
     bios_serial: str = "",
-    motherboard_serial: str = "",
-    cpu_id: str = "",
+    cpu_model: str = "",
+    machine_guid: str = "",
+    system_uuid: str = "",
+    baseboard_serial: str = "",
 ) -> dict:
-    """Build fingerprint components JSON (4 core hardware identifiers)."""
+    """Build fingerprint components JSON (5 core hardware identifiers)."""
     return {
-        "system_uuid": system_uuid,
         "bios_serial": bios_serial,
-        "motherboard_serial": motherboard_serial,
-        "cpu_id": cpu_id,
+        "cpu_model": cpu_model,
+        "machine_guid": machine_guid,
+        "system_uuid": system_uuid,
+        "baseboard_serial": baseboard_serial if baseboard_serial else "NONE",
     }
 
 

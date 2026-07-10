@@ -7,20 +7,24 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 class DeviceInfo(BaseModel):
     """Basic device information (system specs)."""
     device_name: str = Field(default="", max_length=128)
-    os_machine_guid: str = Field(default="", max_length=128)
-    cpu_model: str = Field(default="", max_length=256)
     gpu_name: str = Field(default="", max_length=256)
     ram_mb: int = Field(default=0, ge=0, le=2_097_152)
 
 
 class DeviceFingerprint(BaseModel):
-    """Smart device fingerprinting with HMAC signature."""
+    """Smart device fingerprinting with HMAC signature.
+
+    Field names must match src-tauri/src/device_fingerprint.rs and
+    core/hw_fingerprint.cpp exactly (bios_serial|cpu_model|machine_guid|
+    system_uuid|baseboard_serial hash/HMAC message).
+    """
 
     # Core stable identifiers (survive repairs)
-    system_uuid: str = Field(default="", max_length=128)
     bios_serial: str = Field(default="", max_length=128)
-    motherboard_serial: str = Field(default="", max_length=128)
-    cpu_id: str = Field(default="", max_length=128)
+    cpu_model: str = Field(default="", max_length=256)
+    machine_guid: str = Field(default="", max_length=128)
+    system_uuid: str = Field(default="", max_length=128)
+    baseboard_serial: str = Field(default="", max_length=128)
     tpm_ek_hash: Optional[str] = Field(default=None, max_length=256)
 
     # HMAC signature for device ownership proof

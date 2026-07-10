@@ -41,19 +41,22 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 class DeviceInfo(BaseModel):
     device_name: str = Field(default="", max_length=128)
-    bios_serial: str = Field(default="", max_length=128)
-    os_machine_guid: str = Field(default="", max_length=128)
-    cpu_model: str = Field(default="", max_length=256)
     gpu_name: str = Field(default="", max_length=256)
     ram_mb: int = Field(default=0, ge=0, le=2_097_152)  # max 2 TB
 
 
 class DeviceFingerprint(BaseModel):
-    """Device fingerprinting with HMAC signature for ownership proof"""
-    system_uuid: str = Field(default="", max_length=128)
+    """Device fingerprinting with HMAC signature for ownership proof.
+
+    Field names/order must match src-tauri/src/device_fingerprint.rs and
+    core/hw_fingerprint.cpp exactly — all three compute the same "|"-joined
+    hash/HMAC message and must stay in lockstep.
+    """
     bios_serial: str = Field(default="", max_length=128)
-    motherboard_serial: str = Field(default="", max_length=128)
-    cpu_id: str = Field(default="", max_length=128)
+    cpu_model: str = Field(default="", max_length=256)
+    machine_guid: str = Field(default="", max_length=128)
+    system_uuid: str = Field(default="", max_length=128)
+    baseboard_serial: str = Field(default="", max_length=128)
     tpm_ek_hash: str = Field(default="", max_length=256)
     hardware_id: str = Field(default="", min_length=0, max_length=128)
     hardware_id_signature: str = Field(default="", max_length=256)
@@ -242,10 +245,11 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
             logger.warning("Client fingerprint verification failed for signup: missing signature")
             raise HTTPException(401, detail="Device verification failed")
         is_valid, reason = verify_client_fingerprint_signature(
-            system_uuid=body.device_fingerprint.system_uuid,
             bios_serial=body.device_fingerprint.bios_serial,
-            motherboard_serial=body.device_fingerprint.motherboard_serial,
-            cpu_id=body.device_fingerprint.cpu_id,
+            cpu_model=body.device_fingerprint.cpu_model,
+            machine_guid=body.device_fingerprint.machine_guid,
+            system_uuid=body.device_fingerprint.system_uuid,
+            baseboard_serial=body.device_fingerprint.baseboard_serial,
             hardware_id=body.device_fingerprint.hardware_id,
             signature=body.device_fingerprint.client_signature,
             timestamp=body.device_fingerprint.client_sig_timestamp,
@@ -256,44 +260,51 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
             logger.warning(f"Client fingerprint verification failed for signup: {reason}")
             raise HTTPException(401, detail="Device verification failed")
 
-    # Step 2: Compute fingerprint hash from 4 core device identifiers
+    # Step 2: Compute fingerprint hash from 5 core device identifiers
     device_fingerprint_hash = compute_device_fingerprint(
-        system_uuid=body.device_fingerprint.system_uuid,
         bios_serial=body.device_fingerprint.bios_serial,
-        motherboard_serial=body.device_fingerprint.motherboard_serial,
-        cpu_id=body.device_fingerprint.cpu_id
+        cpu_model=body.device_fingerprint.cpu_model,
+        machine_guid=body.device_fingerprint.machine_guid,
+        system_uuid=body.device_fingerprint.system_uuid,
+        baseboard_serial=body.device_fingerprint.baseboard_serial,
     )
 
-    # Step 3: Build components JSON (4 core identifiers)
+    # Step 3: Build components JSON (5 core identifiers)
     fingerprint_components = build_fingerprint_components(
-        system_uuid=body.device_fingerprint.system_uuid,
         bios_serial=body.device_fingerprint.bios_serial,
-        motherboard_serial=body.device_fingerprint.motherboard_serial,
-        cpu_id=body.device_fingerprint.cpu_id
+        cpu_model=body.device_fingerprint.cpu_model,
+        machine_guid=body.device_fingerprint.machine_guid,
+        system_uuid=body.device_fingerprint.system_uuid,
+        baseboard_serial=body.device_fingerprint.baseboard_serial,
     )
 
-    # Step 4: Create device with fingerprint (4 core identifiers)
+    # Step 4: Create device with fingerprint (5 core identifiers)
     device = Device(
         user_id=user.id,
         hardware_id=body.device_fingerprint.hardware_id,
         last_ip=ip,
 
-        # Fingerprint fields (4 core hardware identifiers - every device has these)
-        system_uuid=body.device_fingerprint.system_uuid,
+        # Fingerprint fields (5 core hardware identifiers - every device has these)
         bios_serial=body.device_fingerprint.bios_serial,
-        motherboard_serial=body.device_fingerprint.motherboard_serial,
-        cpu_id=body.device_fingerprint.cpu_id,
+        cpu_model=body.device_fingerprint.cpu_model,
+        machine_guid=body.device_fingerprint.machine_guid,
+        system_uuid=body.device_fingerprint.system_uuid,
+        baseboard_serial=body.device_fingerprint.baseboard_serial,
 
-        # Fingerprint hash (32 chars, 128-bit security)
+        # Fingerprint hash
         device_fingerprint=device_fingerprint_hash,
         fingerprint_verified=True if body.device_fingerprint.hardware_id_signature else False,
         fingerprint_verified_at=datetime.now(timezone.utc) if body.device_fingerprint.hardware_id_signature else None,
         fingerprint_components=fingerprint_components,
 
+        # Hardware ID signature — verification already succeeded above (or we'd
+        # have returned 401 before reaching here), so this is always True/set.
+        hardware_id_signature=body.device_fingerprint.hardware_id_signature,
+        hw_signature_timestamp=datetime.fromtimestamp(body.device_fingerprint.hw_signature_timestamp, tz=timezone.utc),
+        hw_signature_verified=True,
+
         # System info (for diagnostics/records, not fingerprinting)
         device_name=body.device_info.device_name,
-        os_machine_guid=body.device_info.os_machine_guid,
-        cpu_model=body.device_info.cpu_model,
         gpu_name=body.device_info.gpu_name,
         ram_mb=body.device_info.ram_mb,
     )
@@ -536,10 +547,11 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             ))
             raise HTTPException(401, detail="Device verification failed")
         is_valid, reason = verify_client_fingerprint_signature(
-            system_uuid=body.device_fingerprint.system_uuid,
             bios_serial=body.device_fingerprint.bios_serial,
-            motherboard_serial=body.device_fingerprint.motherboard_serial,
-            cpu_id=body.device_fingerprint.cpu_id,
+            cpu_model=body.device_fingerprint.cpu_model,
+            machine_guid=body.device_fingerprint.machine_guid,
+            system_uuid=body.device_fingerprint.system_uuid,
+            baseboard_serial=body.device_fingerprint.baseboard_serial,
             hardware_id=body.device_fingerprint.hardware_id,
             signature=body.device_fingerprint.client_signature,
             timestamp=body.device_fingerprint.client_sig_timestamp,
@@ -558,12 +570,13 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             ))
             raise HTTPException(401, detail="Device verification failed")
 
-    # DEVICE FINGERPRINTING: Compute fingerprint hash from 4 core identifiers
+    # DEVICE FINGERPRINTING: Compute fingerprint hash from 5 core identifiers
     device_fingerprint_hash = compute_device_fingerprint(
-        system_uuid=body.device_fingerprint.system_uuid,
         bios_serial=body.device_fingerprint.bios_serial,
-        motherboard_serial=body.device_fingerprint.motherboard_serial,
-        cpu_id=body.device_fingerprint.cpu_id
+        cpu_model=body.device_fingerprint.cpu_model,
+        machine_guid=body.device_fingerprint.machine_guid,
+        system_uuid=body.device_fingerprint.system_uuid,
+        baseboard_serial=body.device_fingerprint.baseboard_serial,
     )
 
     # Check/register device - UPDATED to use fingerprint hash instead of hardware_id
@@ -603,12 +616,13 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         if hw_account_count >= max_trial_devices:
             raise HTTPException(403, f"This device is already linked to the maximum number of accounts ({max_trial_devices}). Contact support if you need access.")
 
-        # Build fingerprint components JSON (4 core identifiers)
+        # Build fingerprint components JSON (5 core identifiers)
         fingerprint_components = build_fingerprint_components(
-            system_uuid=body.device_fingerprint.system_uuid,
             bios_serial=body.device_fingerprint.bios_serial,
-            motherboard_serial=body.device_fingerprint.motherboard_serial,
-            cpu_id=body.device_fingerprint.cpu_id
+            cpu_model=body.device_fingerprint.cpu_model,
+            machine_guid=body.device_fingerprint.machine_guid,
+            system_uuid=body.device_fingerprint.system_uuid,
+            baseboard_serial=body.device_fingerprint.baseboard_serial,
         )
 
         device = Device(
@@ -616,27 +630,38 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             hardware_id=body.device_fingerprint.hardware_id,
             last_ip=ip,
 
-            # Fingerprinting fields (4 core hardware identifiers - every device has these)
-            system_uuid=body.device_fingerprint.system_uuid,
+            # Fingerprinting fields (5 core hardware identifiers - every device has these)
             bios_serial=body.device_fingerprint.bios_serial,
-            motherboard_serial=body.device_fingerprint.motherboard_serial,
-            cpu_id=body.device_fingerprint.cpu_id,
+            cpu_model=body.device_fingerprint.cpu_model,
+            machine_guid=body.device_fingerprint.machine_guid,
+            system_uuid=body.device_fingerprint.system_uuid,
+            baseboard_serial=body.device_fingerprint.baseboard_serial,
 
-            # Fingerprint hash (32 chars, 128-bit security)
+            # Fingerprint hash
             device_fingerprint=device_fingerprint_hash,
             fingerprint_verified=True if body.device_fingerprint.hardware_id_signature else False,
             fingerprint_verified_at=datetime.now(timezone.utc) if body.device_fingerprint.hardware_id_signature else None,
             fingerprint_components=fingerprint_components,
 
+            # Hardware ID signature — verification already succeeded above (or
+            # we'd have returned 401 before reaching here), so always True/set.
+            hardware_id_signature=body.device_fingerprint.hardware_id_signature,
+            hw_signature_timestamp=datetime.fromtimestamp(body.device_fingerprint.hw_signature_timestamp, tz=timezone.utc),
+            hw_signature_verified=True,
+
             # System info (for diagnostics/records, not fingerprinting)
-            cpu_model=body.device_info.cpu_model,
             gpu_name=body.device_info.gpu_name,
             ram_mb=body.device_info.ram_mb,
-            os_machine_guid=body.device_info.os_machine_guid,
         )
         db.add(device)
 
         logger.info(f"New device registered: user={user.id} fingerprint={device_fingerprint_hash[:16]}... (device {devices_used}/{max_devices})")
+    else:
+        # Returning device, existing row — refresh the signature record too,
+        # since verification just succeeded again on this login.
+        device.hardware_id_signature = body.device_fingerprint.hardware_id_signature
+        device.hw_signature_timestamp = datetime.fromtimestamp(body.device_fingerprint.hw_signature_timestamp, tz=timezone.utc)
+        device.hw_signature_verified = True
     device.last_seen = datetime.now(timezone.utc)
     device.last_ip = ip
 
@@ -649,16 +674,17 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     # Backfill specs on existing devices too — fill any field that's blank so rows
     # registered before specs were sent get populated on the next login (non-destructive).
     di = body.device_info
-    if di.cpu_model and not device.cpu_model:
-        device.cpu_model = di.cpu_model
+    df = body.device_fingerprint
     if di.gpu_name and not device.gpu_name:
         device.gpu_name = di.gpu_name
     if di.ram_mb and not device.ram_mb:
         device.ram_mb = di.ram_mb
-    if di.bios_serial and not device.bios_serial:
-        device.bios_serial = di.bios_serial
-    if di.os_machine_guid and not device.os_machine_guid:
-        device.os_machine_guid = di.os_machine_guid
+    if df.cpu_model and not device.cpu_model:
+        device.cpu_model = df.cpu_model
+    if df.bios_serial and not device.bios_serial:
+        device.bios_serial = df.bios_serial
+    if df.machine_guid and not device.machine_guid:
+        device.machine_guid = df.machine_guid
 
     # Update login timestamps + IP
     now = datetime.now(timezone.utc)
