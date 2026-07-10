@@ -30,14 +30,9 @@ Thumbs.db
 .idea/
 
 # Dev/test scripts — not needed in production
-clear_db.py
-reset_test_data.py
-seed_fake_stats.py
-send_test_emails.py
-loadtest.js
-email_templates_preview.html
+scripts/
+misc/
 wordmark.png
 wordmark_b64.txt
-orieon_wordmark.png
 render.yaml
 
