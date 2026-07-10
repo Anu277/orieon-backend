@@ -163,12 +163,12 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
     return cache
 
 
-def get_pricing_from_cache(country_code: str, is_vpn: bool = False) -> dict:
+async def get_pricing_from_cache(country_code: str, is_vpn: bool = False, db=None) -> dict:
     """Get pricing for a country from cache. Falls back to __default__ if not found."""
     cache = _plans_cache
     if not cache:
         # Cache not built yet — fall back to live geo table
-        return get_pricing_for_country(country_code, is_vpn)
+        return await get_pricing_for_country(country_code, is_vpn, db)
     if is_vpn or not country_code:
         entry = cache.get("__default__", {})
         entry = entry.copy()
@@ -232,12 +232,32 @@ def _format_amount(amount: int, currency: str) -> str:
     return f"{sym}{amount / 100:,.0f}"
 
 
-def get_pricing_for_country(country_code: str, is_vpn: bool = False) -> dict:
-    """Return pricing dict for a country. Falls back to USD if VPN or unknown."""
+async def get_pricing_for_country(country_code: str, is_vpn: bool = False, db=None) -> dict:
+    """Return pricing dict for a country. Falls back to USD if VPN or unknown.
+
+    India (Razorpay) reads amount/currency from the `plans` DB table — the
+    same source the website's /api/plans reads — rather than the hardcoded
+    COUNTRY_PRICING table, so admin-panel price changes take effect on
+    checkout too. COUNTRY_PRICING remains the source for all other
+    countries (Paddle), which have no corresponding DB rows.
+    """
     if is_vpn or not country_code:
         pricing = _DEFAULT_PRICING.copy()
         pricing["is_vpn"] = True
         pricing["country_code"] = ""
+    elif country_code.upper() == "IN" and db is not None:
+        from .models import Plan
+        monthly_plan = await db.get(Plan, "premium_monthly")
+        yearly_plan = await db.get(Plan, "premium_yearly")
+        fallback = COUNTRY_PRICING["IN"]
+        pricing = {
+            "currency": "INR",
+            "monthly": monthly_plan.amount if monthly_plan and monthly_plan.is_active else fallback["monthly"],
+            "yearly": yearly_plan.amount if yearly_plan and yearly_plan.is_active else fallback["yearly"],
+            "provider": "razorpay",
+        }
+        pricing["is_vpn"] = False
+        pricing["country_code"] = "IN"
     else:
         pricing = COUNTRY_PRICING.get(country_code.upper(), _DEFAULT_PRICING).copy()
         pricing["is_vpn"] = False

@@ -771,7 +771,7 @@ async def get_plans(request: Request):
         country_code = geo.get("country_code", "")
         is_vpn = geo.get("is_vpn", False)
 
-    pricing = get_pricing_from_cache(country_code, is_vpn)
+    pricing = await get_pricing_from_cache(country_code, is_vpn)
     from fastapi.responses import JSONResponse
     return JSONResponse(
         content=pricing,

@@ -292,7 +292,7 @@ async def get_plans(request: Request, db: AsyncSession = Depends(get_db)):
     geo = await _resolve_geo(request)
     country = geo.get("country_code", "")
     is_vpn = geo.get("is_vpn", False)
-    pricing = get_pricing_for_country(country, is_vpn)
+    pricing = await get_pricing_for_country(country, is_vpn, db)
 
     provider = pricing["provider"]
     pub_key = settings.RAZORPAY_KEY_ID if provider == "razorpay" else settings.PADDLE_SELLER_ID
@@ -435,7 +435,7 @@ async def exchange_checkout_token(request: Request, db: AsyncSession = Depends(g
     geo = await _resolve_geo(request)
     country = geo.get("country_code", "")
     is_vpn = geo.get("is_vpn", False)
-    pricing = get_pricing_for_country(country, is_vpn)
+    pricing = await get_pricing_for_country(country, is_vpn, db)
 
     provider = pricing["provider"]
     pub_key = settings.RAZORPAY_KEY_ID if provider == "razorpay" else settings.PADDLE_SELLER_ID
@@ -545,7 +545,7 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
 
     ip = _get_client_ip(request)
     geo = await _resolve_geo(request)
-    pricing = get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False))
+    pricing = await get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False), db)
 
     # Determine amount from plan_key + geo pricing
     amount = pricing["yearly"] if "yearly" in plan_key else pricing["monthly"]
@@ -865,7 +865,7 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
 
     ip = _get_client_ip(request)
     geo = await _resolve_geo(request)
-    pricing = get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False))
+    pricing = await get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False), db)
 
     if pricing["provider"] != "paddle":
         raise HTTPException(400, "Paddle is not the payment provider for your region")
