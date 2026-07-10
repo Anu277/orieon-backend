@@ -21,7 +21,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, require_app_client
 from ..email_service import send_license_key_email
-from ..geo import geolocate_ip, get_pricing_for_country, get_client_ip
+from ..geo import geolocate_ip, get_client_ip
 from ..license_utils import sign_license
 from ..models import ActivationCode, CheckoutToken, Device, License, Payment, Plan, User
 from ..security import log_security_alert
@@ -113,12 +113,13 @@ def _paddle_base_url() -> str:
     return "https://api.paddle.com"
 
 
-async def paddle_request(method: str, path: str, json_data: dict = None) -> dict:
+async def paddle_request(method: str, path: str, json_data: dict = None, params: dict = None) -> dict:
     async with httpx.AsyncClient() as client:
         resp = await client.request(
             method,
             f"{_paddle_base_url()}{path}",
             json=json_data,
+            params=params,
             headers={
                 "Authorization": f"Bearer {settings.PADDLE_API_KEY}",
                 "Content-Type": "application/json",
@@ -129,6 +130,66 @@ async def paddle_request(method: str, path: str, json_data: dict = None) -> dict
             logger.error(f"Paddle API error: status={resp.status_code} path={path} body={resp.text}")
             raise HTTPException(502, "Payment gateway error. Please try again.")
         return resp.json()
+
+
+# Cache Paddle's price catalog briefly — it rarely changes and hitting their
+# API on every plan-list/checkout request would add real latency.
+_paddle_prices_cache: dict = {"data": None, "fetched_at": 0.0}
+_PADDLE_PRICES_CACHE_TTL = 300  # 5 minutes
+
+
+async def get_paddle_prices() -> list[dict]:
+    """Fetch active prices from Paddle's own catalog (international plans
+    live entirely in Paddle's dashboard, not in our DB — that table is
+    India/Razorpay only). Returns a list of plan-shaped dicts."""
+    import time
+    now = time.monotonic()
+    if _paddle_prices_cache["data"] is not None and (now - _paddle_prices_cache["fetched_at"]) < _PADDLE_PRICES_CACHE_TTL:
+        return _paddle_prices_cache["data"]
+
+    try:
+        resp = await paddle_request("GET", "/prices", params={"status": "active", "include": "product"})
+    except HTTPException:
+        # Paddle unreachable — serve stale cache if we have one, else empty
+        return _paddle_prices_cache["data"] or []
+
+    plans = []
+    for price in resp.get("data", []):
+        unit_price = price.get("unit_price", {})
+        billing_cycle = price.get("billing_cycle") or {}
+        interval = billing_cycle.get("interval", "month")
+        frequency = billing_cycle.get("frequency", 1)
+        duration_days = 365 if interval == "year" else 30 * frequency
+        amount_minor = int(unit_price.get("amount", "0"))
+        # Description is authored in Paddle's dashboard as pipe-separated
+        # feature bullets (matches the same convention as the India `plans`
+        # DB table's `features` column) — e.g. "AI Transcription|AI
+        # Translation|GPU-accelerated processing".
+        raw_description = price.get("description", "") or ""
+        features = [f.strip() for f in re.split(r'\s*\|\s*', raw_description) if f.strip()]
+        plans.append({
+            "id": price.get("id", ""),
+            "name": (price.get("name") or "").strip() or ("Yearly" if interval == "year" else "Monthly"),
+            "amount": amount_minor,
+            "currency": unit_price.get("currency_code", "USD"),
+            "duration_days": duration_days,
+            "tier": "premium",
+            "description": raw_description,
+            "features": features,
+        })
+    plans.sort(key=lambda p: p["duration_days"])
+
+    _paddle_prices_cache["data"] = plans
+    _paddle_prices_cache["fetched_at"] = now
+    return plans
+
+
+async def get_paddle_plan(plan_id: str) -> dict | None:
+    """Look up one plan by its Paddle price ID."""
+    for p in await get_paddle_prices():
+        if p["id"] == plan_id:
+            return p
+    return None
 
 
 def verify_paddle_webhook(body: bytes, sig_header: str) -> dict:
@@ -157,10 +218,13 @@ def verify_paddle_webhook(body: bytes, sig_header: str) -> dict:
 
 _FALLBACK_PLANS = {
     "premium_yearly":  {"amount": 99900,  "currency": "INR", "description": "Orieon Premium - 1 Year",  "duration_days": 365, "tier": "premium"},
-    "premium_monthly": {"amount": 14900,  "currency": "INR", "description": "Orieon Premium - 1 Month", "duration_days": 30,  "tier": "premium"},
+    "premium_monthly": {"amount": 24900,  "currency": "INR", "description": "Orieon Premium - 1 Month", "duration_days": 30,  "tier": "premium"},
 }
 
 async def get_plan(db, plan_id: str) -> dict | None:
+    """India/Razorpay plans only — reads from the `plans` DB table.
+    International/Paddle plans are a separate system, fetched live from
+    Paddle's own API (see get_paddle_prices())."""
     plan = await db.get(Plan, plan_id)
     if plan and plan.is_active:
         return {"amount": plan.amount, "currency": plan.currency, "description": plan.description,
@@ -215,20 +279,12 @@ async def _activate_license(
 
 
 # ── Schemas ────────────────────────────────────────────────────────────────────
+# Plan existence/active-state is validated against the DB inside each route
+# (via get_plan()) rather than a hardcoded allowlist, so new plans created in
+# the admin panel work without a code change. Pydantic validators here only
+# check format, since they run before a DB session is available.
 
-_VALID_PLANS = {"premium_yearly", "premium_monthly"}
-
-
-class CreateOrderRequest(BaseModel):
-    user_id: str
-    plan: str = "premium_yearly"
-
-    @field_validator("plan")
-    @classmethod
-    def validate_plan(cls, v: str) -> str:
-        if v not in _VALID_PLANS:
-            raise ValueError(f"Invalid plan: {v!r}")
-        return v
+_PLAN_ID_RE = re.compile(r'^[a-z0-9_]{1,50}$')
 
 
 class VerifyPaymentRequest(BaseModel):
@@ -245,8 +301,8 @@ class CheckoutTokenRequest(BaseModel):
     @field_validator("plan_id")
     @classmethod
     def validate_plan_id(cls, v: str) -> str:
-        if v and v not in _VALID_PLANS:
-            raise ValueError(f"Invalid plan_id: {v!r}")
+        if v and not _PLAN_ID_RE.match(v):
+            raise ValueError(f"Invalid plan_id format: {v!r}")
         return v
 
 
@@ -292,48 +348,61 @@ async def get_plans(request: Request, db: AsyncSession = Depends(get_db)):
     geo = await _resolve_geo(request)
     country = geo.get("country_code", "")
     is_vpn = geo.get("is_vpn", False)
-    pricing = await get_pricing_for_country(country, is_vpn, db)
+    is_india = country.upper() == "IN" and not is_vpn
 
-    provider = pricing["provider"]
-    pub_key = settings.RAZORPAY_KEY_ID if provider == "razorpay" else settings.PADDLE_SELLER_ID
+    if is_india:
+        provider = "razorpay"
+        currency = "INR"
+        pub_key = settings.RAZORPAY_KEY_ID
+
+        result = await db.execute(
+            select(Plan).where(Plan.is_active == True).order_by(Plan.duration_days)
+        )
+        db_plans = result.scalars().all()
+        plans = []
+        for p in db_plans:
+            entry = {
+                "id": p.id, "name": p.name, "amount": p.amount, "currency": p.currency,
+                "price": _format_amount_display(p.amount, p.currency),
+                "duration_days": p.duration_days, "tier": p.tier,
+                "popular": p.is_popular, "description": p.description,
+                "features": [f.strip() for f in re.split(r'\s*\|\s*', p.features or "") if f.strip()],
+                "yearly_strike": None, "yearly_savings": None,
+            }
+            # Preserve the strike/savings display for the yearly plan specifically
+            # (compares against the shortest active plan's monthly-equivalent rate).
+            if p.duration_days >= 365 and db_plans:
+                shortest = min(db_plans, key=lambda x: x.duration_days)
+                if shortest.duration_days < 365:
+                    periods = round(365 / shortest.duration_days)
+                    strike_amount = shortest.amount * periods
+                    if strike_amount > p.amount:
+                        entry["yearly_strike"] = _format_amount_display(strike_amount, p.currency)
+                        entry["yearly_savings"] = _format_amount_display(strike_amount - p.amount, p.currency)
+            plans.append(entry)
+    else:
+        provider = "paddle"
+        currency = "USD"
+        pub_key = settings.PADDLE_SELLER_ID
+        paddle_plans = await get_paddle_prices()
+        plans = [
+            {**p, "price": _format_amount_display(p["amount"], p["currency"]),
+             "popular": p["duration_days"] >= 365, "yearly_strike": None, "yearly_savings": None}
+            for p in paddle_plans
+        ]
+        if plans:
+            currency = plans[0]["currency"]
 
     return {
-        "country_code": pricing.get("country_code", ""),
-        "currency": pricing["currency"],
+        "country_code": country,
+        "currency": currency,
         "provider": provider,
         "is_vpn": is_vpn,
         "pub_key": pub_key,
         "payment_mode": payment_mode,
         "free_trial_days": free_trial_days,
         "free_plan_description": free_plan_description,
-        "plans": [
-            {
-                "id": "premium_monthly",
-                "name": "Monthly",
-                "amount": pricing["monthly"],
-                "currency": pricing["currency"],
-                "price": pricing["monthly_display"],
-                "duration_days": 30,
-                "tier": "premium",
-                "popular": False,
-                "description": "Orieon Premium — monthly",
-                "yearly_strike": None,
-                "yearly_savings": None,
-            },
-            {
-                "id": "premium_yearly",
-                "name": "Yearly",
-                "amount": pricing["yearly"],
-                "currency": pricing["currency"],
-                "price": pricing["yearly_display"],
-                "duration_days": 365,
-                "tier": "premium",
-                "popular": True,
-                "description": "Orieon Premium — 1 year",
-                "yearly_strike": pricing["yearly_strike_display"],
-                "yearly_savings": pricing["yearly_savings_display"],
-            },
-        ],
+        "plans": plans,
     }
 
 
@@ -354,6 +423,9 @@ async def create_checkout_token(
     allowed, retry_after = rate_store.check(rl_key, 10, 3600)
     if not allowed:
         raise HTTPException(status_code=429, detail=f"Too many checkout attempts. Try again in {retry_after}s.")
+
+    if body.plan_id and await get_plan(db, body.plan_id) is None:
+        raise HTTPException(400, f"Invalid plan_id: {body.plan_id!r}")
 
     token = secrets.token_urlsafe(48)
     expires = datetime.now(timezone.utc) + timedelta(minutes=5)
@@ -431,44 +503,49 @@ async def exchange_checkout_token(request: Request, db: AsyncSession = Depends(g
             "payment_provider": pay.payment_provider if pay else "",
         }
 
-    # Geo-aware plans
+    # Geo-aware plans — India reads the live `plans` DB table; everywhere
+    # else reads live from Paddle's own catalog (see get_plans() above for
+    # the same pattern, kept in sync).
     geo = await _resolve_geo(request)
     country = geo.get("country_code", "")
     is_vpn = geo.get("is_vpn", False)
-    pricing = await get_pricing_for_country(country, is_vpn, db)
+    is_india = country.upper() == "IN" and not is_vpn
 
-    provider = pricing["provider"]
-    pub_key = settings.RAZORPAY_KEY_ID if provider == "razorpay" else settings.PADDLE_SELLER_ID
+    if is_india:
+        provider = "razorpay"
+        pub_key = settings.RAZORPAY_KEY_ID
+        result = await db.execute(
+            select(Plan).where(Plan.is_active == True).order_by(Plan.duration_days)
+        )
+        db_plans = result.scalars().all()
+        plans = []
+        for p in db_plans:
+            entry = {
+                "id": p.id, "name": p.name, "price": _format_amount_display(p.amount, p.currency),
+                "amount": p.amount, "amount_paise": p.amount, "currency": p.currency,
+                "duration_days": p.duration_days, "tier": p.tier, "popular": p.is_popular,
+                "description": p.description,
+            }
+            if p.duration_days >= 365 and db_plans:
+                shortest = min(db_plans, key=lambda x: x.duration_days)
+                if shortest.duration_days < 365:
+                    periods = round(365 / shortest.duration_days)
+                    strike_amount = shortest.amount * periods
+                    if strike_amount > p.amount:
+                        entry["yearly_strike"] = _format_amount_display(strike_amount, p.currency)
+                        entry["yearly_savings"] = _format_amount_display(strike_amount - p.amount, p.currency)
+            plans.append(entry)
+    else:
+        provider = "paddle"
+        pub_key = settings.PADDLE_SELLER_ID
+        paddle_plans = await get_paddle_prices()
+        plans = [
+            {**p, "price": _format_amount_display(p["amount"], p["currency"]),
+             "amount_paise": p["amount"], "popular": p["duration_days"] >= 365}
+            for p in paddle_plans
+        ]
 
-    plans = [
-        {
-            "id": "premium_monthly",
-            "name": "Monthly",
-            "price": pricing["monthly_display"],
-            "amount": pricing["monthly"],
-            "amount_paise": pricing["monthly"],  # kept for Razorpay compat name
-            "currency": pricing["currency"],
-            "duration_days": 30,
-            "tier": "premium",
-            "popular": False,
-            "description": "Orieon Premium — monthly",
-        },
-        {
-            "id": "premium_yearly",
-            "name": "Yearly",
-            "price": pricing["yearly_display"],
-            "amount": pricing["yearly"],
-            "amount_paise": pricing["yearly"],
-            "currency": pricing["currency"],
-            "duration_days": 365,
-            "tier": "premium",
-            "popular": True,
-            "description": "Orieon Premium — 1 year",
-            "yearly_strike": pricing["yearly_strike_display"],
-            "yearly_savings": pricing["yearly_savings_display"],
-        },
-    ]
-
+    currency = "INR" if is_india else (plans[0]["currency"] if plans else "USD")
     return {
         "user_id": str(user.id),
         "email": user.email,
@@ -476,8 +553,8 @@ async def exchange_checkout_token(request: Request, db: AsyncSession = Depends(g
         "device_id": ct.device_id,
         "provider": provider,
         "pub_key": pub_key,
-        "currency": pricing["currency"],
-        "country_code": pricing.get("country_code", ""),
+        "currency": currency,
+        "country_code": country,
         "is_vpn": is_vpn,
         "plans": plans,
     }
@@ -497,7 +574,8 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
     plan_key = body.get("plan", "")
     if not user_id or not plan_key:
         raise HTTPException(400, "Missing user_id or plan")
-    if plan_key not in _VALID_PLANS:
+    plan_row = await get_plan(db, plan_key)
+    if plan_row is None:
         raise HTTPException(400, f"Invalid plan: {plan_key!r}")
 
     import uuid as _uuid
@@ -545,11 +623,12 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
 
     ip = _get_client_ip(request)
     geo = await _resolve_geo(request)
-    pricing = await get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False), db)
 
-    # Determine amount from plan_key + geo pricing
-    amount = pricing["yearly"] if "yearly" in plan_key else pricing["monthly"]
-    currency = pricing["currency"]
+    # Amount comes straight from the plan's own DB row (India/Razorpay only —
+    # this route requires provider == razorpay implicitly via the checkout
+    # page, so the plan's stored amount/currency is authoritative).
+    amount = plan_row["amount"]
+    currency = plan_row["currency"]
 
     dev_result = await db.execute(
         select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
@@ -815,11 +894,14 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
         raise HTTPException(status_code=503, detail="International payments are temporarily unavailable.")
     body = await request.json()
     user_id = body.get("user_id", "")
-    plan_key = body.get("plan", "premium_yearly")
+    plan_key = body.get("plan", "")
 
     if not user_id or not plan_key:
         raise HTTPException(400, "Missing user_id or plan")
-    if plan_key not in _VALID_PLANS:
+    # plan_key IS the Paddle price ID for this path (international plans
+    # live in Paddle's own catalog, not the India-only `plans` DB table).
+    paddle_plan = await get_paddle_plan(plan_key)
+    if paddle_plan is None:
         raise HTTPException(400, f"Invalid plan: {plan_key!r}")
 
     import uuid as _uuid
@@ -865,20 +947,13 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
 
     ip = _get_client_ip(request)
     geo = await _resolve_geo(request)
-    pricing = await get_pricing_for_country(geo.get("country_code", ""), geo.get("is_vpn", False), db)
-
-    if pricing["provider"] != "paddle":
+    if geo.get("country_code", "").upper() == "IN" and not geo.get("is_vpn", False):
         raise HTTPException(400, "Paddle is not the payment provider for your region")
 
-    price_id = (
-        settings.PADDLE_PRICE_ID_YEARLY
-        if "yearly" in plan_key
-        else settings.PADDLE_PRICE_ID_MONTHLY
-    )
-    if not price_id:
-        raise HTTPException(500, "Paddle price not configured")
-
-    amount = pricing["yearly"] if "yearly" in plan_key else pricing["monthly"]
+    # plan_key is the Paddle price ID itself — no separate mapping needed,
+    # Paddle's catalog is the single source of truth for international plans.
+    price_id = plan_key
+    amount = paddle_plan["amount"]
 
     checkout_data = await paddle_request("POST", "/transactions", {
         "items": [{"price_id": price_id, "quantity": 1}],
@@ -901,7 +976,7 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
         user_id=user.id, user_email=user.email, hardware_id=hw_id,
         paddle_transaction_id=txn_id,
         paddle_price_id=price_id,
-        plan=plan_key, amount=amount, currency=pricing["currency"],
+        plan=plan_key, amount=amount, currency=paddle_plan["currency"],
         status="created", ip_address=ip,
         payment_provider="paddle",
         buyer_name=user.name or "",
@@ -1539,7 +1614,7 @@ function renderCheckout() {{
       const sub = isPaddle
         ? `<div class="tab-sub">${{fmtDuration(p.duration_days)}}</div>`
         : (p.yearly_savings ? `<div class="tab-sub">Save ${{p.yearly_savings}}</div>` : `<div class="tab-sub">${{fmtDuration(p.duration_days)}}</div>`);
-      const priceDisplay = isPaddle ? (p.id.includes('yearly') ? 'Yearly' : 'Monthly') : p.price;
+      const priceDisplay = isPaddle ? p.name : p.price;
       return `<div class="plan-tab ${{isActive?'active':''}}" onclick="selectPlan('${{p.id}}')">${{badge}}<div class="tab-name">${{p.name}}</div><div class="tab-price">${{priceDisplay}}</div>${{sub}}</div>`;
     }}).join('') + '</div>';
   }}
