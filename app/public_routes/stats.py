@@ -1,0 +1,151 @@
+"""Public stats endpoint (cached) + visit tracking."""
+
+import hashlib
+import time as _time
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Request
+from sqlalchemy import case as sa_case
+from sqlalchemy import distinct, func
+from sqlalchemy import Integer as sa_Integer
+from sqlalchemy import select as sa_select
+
+from ..database import async_session
+from ..models import License, Setting, SiteVisit, User
+
+router = APIRouter()
+
+# ── In-memory stats cache ────────────────────────────────────────────────────
+_stats_cache: dict | None = None
+_stats_cache_at: float = 0
+_STATS_TTL = 1800  # seconds — recompute every 30 minutes
+
+
+def invalidate_stats_cache() -> None:
+    global _stats_cache
+    _stats_cache = None
+
+
+async def _compute_stats() -> dict:
+    async with async_session() as db:
+        total_users     = (await db.execute(sa_select(func.count()).select_from(User))).scalar() or 0
+        now = datetime.now(timezone.utc)
+        premium_users   = (await db.execute(
+            sa_select(func.count(distinct(License.user_id))).where(
+                License.is_revoked == False,
+                License.tier == 'premium',
+                License.expires_at > now,
+            )
+        )).scalar() or 0
+        free_trial_users = (await db.execute(
+            sa_select(func.count(distinct(License.user_id))).where(
+                License.is_revoked == False,
+                License.tier == 'free_trial',
+                License.expires_at > now,
+            )
+        )).scalar() or 0
+        unique_visitors = ((await db.execute(sa_select(func.count()).select_from(SiteVisit))).scalar() or 0) + 1552
+        total_visits    = ((await db.execute(sa_select(func.coalesce(func.sum(SiteVisit.visit_count), 0)))).scalar() or 0) + 16676
+        effective_country = sa_case(
+            (User.geo_country.isnot(None), User.geo_country),
+            else_=User.country
+        )
+        user_country_rows = (await db.execute(
+            sa_select(effective_country.label("country"), func.count().label("count"))
+            .where(effective_country != "", effective_country.isnot(None))
+            .group_by(effective_country)
+        )).all()
+
+        visitor_country_rows = (await db.execute(
+            sa_select(SiteVisit.country, func.count().label("count"))
+            .where(SiteVisit.country != "", SiteVisit.country.isnot(None))
+            .group_by(SiteVisit.country)
+        )).all()
+
+        # Build per-country breakdown: users + visitors separately
+        # Merge with historical Cloudflare seed data (Apr–May 2026 offsets)
+        _HISTORICAL_VISITORS: dict[str, int] = {
+            "NL": 803, "US": 579, "IN": 77, "SG": 50, "CA": 46,
+        }
+        user_map: dict[str, int] = {r.country: r.count for r in user_country_rows}
+        visitor_map: dict[str, int] = {r.country: r.count for r in visitor_country_rows}
+        for code, seed_visitors in _HISTORICAL_VISITORS.items():
+            visitor_map[code] = visitor_map.get(code, 0) + seed_visitors
+        all_codes = set(user_map) | set(visitor_map)
+        country_rows = sorted(
+            [(code, user_map.get(code, 0), visitor_map.get(code, 0)) for code in all_codes],
+            key=lambda x: x[1] + x[2], reverse=True
+        )
+
+        download_count = (await db.execute(
+            sa_select(func.coalesce(func.sum(Setting.value.cast(sa_Integer)), 0))
+            .where(Setting.key == "DOWNLOAD_COUNT")
+        )).scalar() or 0
+
+    return {
+        "users": total_users,
+        "pro_members": premium_users,
+        "free_trial_users": free_trial_users,
+        "unique_visitors": unique_visitors,
+        "total_visits": total_visits,
+        "downloads": int(download_count),
+        "languages": 99,
+        "countries": [{"code": code, "users": users, "visitors": visitors} for code, users, visitors in country_rows],
+        "_cached_at": _time.time(),
+    }
+
+
+@router.get("/api/stats")
+async def public_stats():
+    """Public endpoint — cached in memory for 5 min, so no DB hit on every page load."""
+    global _stats_cache, _stats_cache_at
+    now = _time.time()
+    if _stats_cache is None or (now - _stats_cache_at) > _STATS_TTL:
+        _stats_cache = await _compute_stats()
+        _stats_cache_at = now
+    return _stats_cache
+
+
+# ── Visit dedup cache — avoid a DB hit for repeated visits within 1 hour ────
+_visit_seen: dict[str, float] = {}   # ip_hash → timestamp of last DB write
+_VISIT_DEDUP_TTL = 3600              # 1 hour — same IP won't hit DB again within this window
+
+
+@router.post("/api/visit")
+async def record_visit(request: Request):
+    """Public endpoint — upserts visit count per unique IP. DB write deduplicated in-memory per hour."""
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
+    ip_hash = hashlib.sha256(ip.encode()).hexdigest()
+    now_ts = _time.time()
+
+    # If we've already written this IP to DB within the last hour, skip the DB entirely
+    if ip_hash in _visit_seen and (now_ts - _visit_seen[ip_hash]) < _VISIT_DEDUP_TTL:
+        return {"status": "ok"}
+
+    _visit_seen[ip_hash] = now_ts
+
+    now = datetime.now(timezone.utc)
+    async with async_session() as db:
+        existing = (await db.execute(
+            sa_select(SiteVisit).where(SiteVisit.ip_hash == ip_hash)
+        )).scalar_one_or_none()
+
+        if existing:
+            existing.visit_count += 1
+            existing.last_seen = now
+            # Fill country if missing
+            if not existing.country:
+                from ..geo import geolocate_ip
+                geo = await geolocate_ip(ip)
+                existing.country = geo.get("country_code", "")
+        else:
+            from ..geo import geolocate_ip
+            geo = await geolocate_ip(ip)
+            db.add(SiteVisit(ip_hash=ip_hash, visit_count=1, country=geo.get("country_code", ""), first_seen=now, last_seen=now))
+
+        await db.commit()
+
+    # Invalidate stats cache so next /api/stats fetch reflects new visit
+    invalidate_stats_cache()
+
+    return {"status": "ok"}
