@@ -261,6 +261,64 @@ def build_fingerprint_components(
     }
 
 
+async def verify_device_fingerprint_or_raise(
+    fingerprint,
+    hmac_key: str,
+    client_key: str = "",
+    on_fail=None,
+) -> None:
+    """Run the hardware-id + client-signature HMAC verification shared by
+    signup and login, raising HTTPException(401) with the same detail text
+    each original inline block used.
+
+    `fingerprint` is a DeviceFingerprint (or DeviceFingerprintRequest) instance.
+
+    `on_fail(stage, reason)` is invoked before raising, for each of the 4
+    failure points ("missing_hw_sig", "invalid_hw_sig", "missing_client_sig",
+    "invalid_client_sig"). It must return the exact `detail` string to raise
+    with — signup and login use different detail text and different side
+    effects (db.rollback()+logger.warning for signup vs. log_security_alert
+    for login), so those differ between the two call sites and aren't safe
+    to unify blindly; the caller supplies them via this callback.
+    """
+    from fastapi import HTTPException
+
+    async def _fail(stage: str, reason: str = "") -> None:
+        detail = await on_fail(stage, reason)
+        raise HTTPException(401, detail=detail)
+
+    # Step 1: Verify HMAC signature (proves device ownership) — REQUIRED, not optional.
+    if not fingerprint.hardware_id_signature:
+        await _fail("missing_hw_sig")
+    is_valid, reason = verify_hardware_id_signature(
+        hardware_id=fingerprint.hardware_id,
+        signature=fingerprint.hardware_id_signature,
+        timestamp=fingerprint.hw_signature_timestamp,
+        hmac_key=hmac_key,
+    )
+    if not is_valid:
+        await _fail("invalid_hw_sig", reason)
+
+    # Step 1b: Verify Rust-signed client signature over the raw components
+    # (anti-tamper) — REQUIRED, not optional, when the server has a key configured.
+    if client_key:
+        if not fingerprint.client_signature:
+            await _fail("missing_client_sig")
+        is_valid, reason = verify_client_fingerprint_signature(
+            bios_serial=fingerprint.bios_serial,
+            cpu_model=fingerprint.cpu_model,
+            machine_guid=fingerprint.machine_guid,
+            system_uuid=fingerprint.system_uuid,
+            baseboard_serial=fingerprint.baseboard_serial,
+            hardware_id=fingerprint.hardware_id,
+            signature=fingerprint.client_signature,
+            timestamp=fingerprint.client_sig_timestamp,
+            client_key=client_key,
+        )
+        if not is_valid:
+            await _fail("invalid_client_sig", reason)
+
+
 def log_device_fingerprint_verification(
     user_id: str,
     hardware_id: str,
