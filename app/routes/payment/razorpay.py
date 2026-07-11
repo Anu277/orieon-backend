@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Depends
@@ -15,9 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
 from ...database import get_db
+from ...db_concurrency import db_write_slot
 from ...geo import get_client_ip
 from ...models import ActivationCode, CheckoutToken, Device, License, Payment, User
 from .activation import _activate_license, _guard_no_active_premium, complete_payment_activation
+from .checkout import CHECKOUT_TOKEN_TTL
 from .plans import _resolve_geo, get_plan
 
 logger = logging.getLogger("orieon.payment")
@@ -80,9 +82,6 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
     plan_key = body.get("plan", "")
     if not user_id or not plan_key:
         raise HTTPException(400, "Missing user_id or plan")
-    plan_row = await get_plan(db, plan_key)
-    if plan_row is None:
-        raise HTTPException(400, f"Invalid plan: {plan_key!r}")
 
     import uuid as _uuid
     try:
@@ -90,14 +89,24 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
     except ValueError:
         raise HTTPException(400, "Invalid user_id format")
 
+    async with db_write_slot():
+        return await _create_checkout_order_impl(request, db, user_id, plan_key)
+
+
+async def _create_checkout_order_impl(request: Request, db: AsyncSession, user_id: str, plan_key: str):
+    plan_row = await get_plan(db, plan_key)
+    if plan_row is None:
+        raise HTTPException(400, f"Invalid plan: {plan_key!r}")
+
     recent_token = await db.execute(
         select(CheckoutToken).where(
             CheckoutToken.user_id == user_id,
             CheckoutToken.used == True,
-            CheckoutToken.created_at > datetime.now(timezone.utc) - timedelta(minutes=10),
-        )
+            CheckoutToken.created_at > datetime.now(timezone.utc) - CHECKOUT_TOKEN_TTL,
+        ).order_by(CheckoutToken.created_at.desc())
     )
-    if not recent_token.scalars().first():
+    checkout_token = recent_token.scalars().first()
+    if not checkout_token:
         raise HTTPException(403, "No valid checkout session")
 
     user = await db.get(User, user_id)
@@ -119,11 +128,15 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
     amount = plan_row["amount"]
     currency = plan_row["currency"]
 
-    dev_result = await db.execute(
-        select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
-    )
-    device = dev_result.scalar_one_or_none()
-    hw_id = device.hardware_id if device else ""
+    hw_id = checkout_token.device_id
+    if not hw_id:
+        # Fallback for checkouts with no device_id on the token (e.g. web-initiated) —
+        # best-effort guess at which device this user most recently used.
+        dev_result = await db.execute(
+            select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
+        )
+        device = dev_result.scalar_one_or_none()
+        hw_id = device.hardware_id if device else ""
 
     order_data = await razorpay_request("POST", "/orders", {
         "amount": amount,
@@ -154,6 +167,11 @@ async def verify_payment(body: VerifyPaymentRequest, db: AsyncSession = Depends(
     if not verify_razorpay_signature(body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature):
         raise HTTPException(400, "Invalid payment signature")
 
+    async with db_write_slot():
+        return await _verify_payment_impl(body, db)
+
+
+async def _verify_payment_impl(body: VerifyPaymentRequest, db: AsyncSession):
     existing = await db.execute(
         select(Payment)
         .where(Payment.razorpay_payment_id == body.razorpay_payment_id)

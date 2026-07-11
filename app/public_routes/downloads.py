@@ -1,10 +1,11 @@
 """Download-URL + download-count endpoints."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks, Request
 
 from ..config import settings as app_settings
 from ..database import async_session
 from ..models import Setting
+from ..rate_limit_helper import require_rate_limit
 from .stats import invalidate_stats_cache
 
 router = APIRouter()
@@ -22,23 +23,29 @@ async def _increment_download_count():
             row.value = str(int(row.value or "0") + 1)
         await db.commit()
     invalidate_stats_cache()
-    return {"status": "ok"}
+
+
+def _ip(request: Request) -> str:
+    return request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
 
 
 @router.post("/api/download-click")
-async def record_download_click():
+async def record_download_click(request: Request, background_tasks: BackgroundTasks):
     """Legacy endpoint — kept for backwards compat."""
-    return await _increment_download_count()
+    require_rate_limit(f"download-click:{_ip(request)}", 20, 60, "Too many requests. Please wait {retry_after} seconds.")
+    background_tasks.add_task(_increment_download_count)
+    return {"status": "ok"}
 
 
 @router.post("/api/download")
-async def get_download_url():
+async def get_download_url(request: Request, background_tasks: BackgroundTasks):
     """Increments download count. Returns CDN URL; falls back to presigned R2 if CDN is unreachable."""
     import httpx
     import boto3
     from botocore.config import Config as BotoConfig
 
-    await _increment_download_count()
+    require_rate_limit(f"download:{_ip(request)}", 20, 60, "Too many requests. Please wait {retry_after} seconds.")
+    background_tasks.add_task(_increment_download_count)
 
     # Try CDN first
     try:

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings as app_settings
 from ...database import get_db
+from ...db_concurrency import db_write_slot
 from ...geo import get_client_ip
 from ...security import log_security_alert
 from ...email_service import send_verification_email
@@ -54,6 +55,11 @@ async def verify_email(body: VerifyEmailRequest, request: Request, db: AsyncSess
         ))
         raise
 
+    async with db_write_slot():
+        return await _verify_email_impl(body, db)
+
+
+async def _verify_email_impl(body: VerifyEmailRequest, db: AsyncSession):
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     user = result.scalar_one_or_none()
     if user is None:

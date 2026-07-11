@@ -4,7 +4,7 @@ import hashlib
 import time as _time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from sqlalchemy import case as sa_case
 from sqlalchemy import distinct, func
 from sqlalchemy import Integer as sa_Integer
@@ -12,6 +12,7 @@ from sqlalchemy import select as sa_select
 
 from ..database import async_session
 from ..models import License, Setting, SiteVisit, User
+from ..rate_limit_helper import require_rate_limit
 
 router = APIRouter()
 
@@ -96,8 +97,10 @@ async def _compute_stats() -> dict:
 
 
 @router.get("/api/stats")
-async def public_stats():
+async def public_stats(request: Request):
     """Public endpoint — cached in memory for 5 min, so no DB hit on every page load."""
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
+    require_rate_limit(f"stats:{ip}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
     global _stats_cache, _stats_cache_at
     now = _time.time()
     if _stats_cache is None or (now - _stats_cache_at) > _STATS_TTL:
@@ -111,19 +114,7 @@ _visit_seen: dict[str, float] = {}   # ip_hash → timestamp of last DB write
 _VISIT_DEDUP_TTL = 3600              # 1 hour — same IP won't hit DB again within this window
 
 
-@router.post("/api/visit")
-async def record_visit(request: Request):
-    """Public endpoint — upserts visit count per unique IP. DB write deduplicated in-memory per hour."""
-    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
-    ip_hash = hashlib.sha256(ip.encode()).hexdigest()
-    now_ts = _time.time()
-
-    # If we've already written this IP to DB within the last hour, skip the DB entirely
-    if ip_hash in _visit_seen and (now_ts - _visit_seen[ip_hash]) < _VISIT_DEDUP_TTL:
-        return {"status": "ok"}
-
-    _visit_seen[ip_hash] = now_ts
-
+async def _write_visit(ip: str, ip_hash: str) -> None:
     from ..geo import geolocate_ip
 
     now = datetime.now(timezone.utc)
@@ -147,5 +138,23 @@ async def record_visit(request: Request):
 
     # Invalidate stats cache so next /api/stats fetch reflects new visit
     invalidate_stats_cache()
+
+
+@router.post("/api/visit")
+async def record_visit(request: Request, background_tasks: BackgroundTasks):
+    """Public endpoint — upserts visit count per unique IP. DB write happens in the
+    background so the response doesn't wait on it, and is deduplicated in-memory per hour."""
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
+    require_rate_limit(f"visit:{ip}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
+    ip_hash = hashlib.sha256(ip.encode()).hexdigest()
+    now_ts = _time.time()
+
+    # If we've already written this IP to DB within the last hour, skip the DB entirely
+    if ip_hash in _visit_seen and (now_ts - _visit_seen[ip_hash]) < _VISIT_DEDUP_TTL:
+        return {"status": "ok"}
+
+    _visit_seen[ip_hash] = now_ts
+    background_tasks.add_task(_write_visit, ip, ip_hash)
+    return {"status": "ok"}
 
     return {"status": "ok"}

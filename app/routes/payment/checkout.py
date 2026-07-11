@@ -8,18 +8,22 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
 from ...database import get_db
+from ...db_concurrency import db_write_slot
 from ...deps import get_current_user, require_app_client
 from ...models import CheckoutToken, License, Payment, Plan, User
 from .plans import _format_amount_display, _resolve_geo, get_paddle_prices, get_plan, _yearly_strike_fields
 
 router = APIRouter()
+
+CHECKOUT_SITE_URL = "https://orieon.in"
+CHECKOUT_TOKEN_TTL = timedelta(minutes=5)  # must match the window checked in razorpay.py/paddle.py's "recent_token" guard
 
 
 # ── SSE payment bus ────────────────────────────────────────────────────────────
@@ -73,15 +77,16 @@ async def create_checkout_token(
     if body.plan_id and await get_plan(db, body.plan_id) is None:
         raise HTTPException(400, f"Invalid plan_id: {body.plan_id!r}")
 
-    token = secrets.token_urlsafe(48)
-    expires = datetime.now(timezone.utc) + timedelta(minutes=5)
-    ct = CheckoutToken(token=token, user_id=current_user.id, device_id=body.hardware_id, expires_at=expires)
-    db.add(ct)
-    await db.commit()
+    async with db_write_slot():
+        token = secrets.token_urlsafe(48)
+        expires = datetime.now(timezone.utc) + CHECKOUT_TOKEN_TTL
+        ct = CheckoutToken(token=token, user_id=current_user.id, device_id=body.hardware_id, expires_at=expires)
+        db.add(ct)
+        await db.commit()
     plan_param = f"&plan={body.plan_id}" if body.plan_id else ""
     return {
         "token": token,
-        "expires_in": 300,
+        "expires_in": int(CHECKOUT_TOKEN_TTL.total_seconds()),
         "checkout_url": f"{settings.EFFECTIVE_BACKEND_URL}/api/payment/checkout?token={token}{plan_param}",
     }
 
@@ -93,6 +98,11 @@ async def exchange_checkout_token(request: Request, db: AsyncSession = Depends(g
     if not token:
         raise HTTPException(400, "Missing token")
 
+    async with db_write_slot():
+        return await _exchange_checkout_token_impl(request, db, token)
+
+
+async def _exchange_checkout_token_impl(request: Request, db: AsyncSession, token: str):
     result = await db.execute(
         select(CheckoutToken).where(CheckoutToken.token == token).with_for_update()
     )
@@ -199,6 +209,9 @@ async def exchange_checkout_token(request: Request, db: AsyncSession = Depends(g
         "country_code": country,
         "is_vpn": is_vpn,
         "plans": plans,
+        # Real deadline for the checkout session, not a fresh 5-minute countdown —
+        # lets the frontend timer absorb page-load lag instead of restarting at 5:00.
+        "session_expires_at": ct.expires_at.isoformat(),
     }
 
 
@@ -243,481 +256,11 @@ async def payment_stream(request: Request, token: str = "", db: AsyncSession = D
 
 # ── Checkout page (served to browser) ─────────────────────────────────────────
 
-@router.get("/checkout", response_class=HTMLResponse)
+@router.get("/checkout")
 async def checkout_page(token: str = "", plan: str = ""):
-    if not token:
-        return HTMLResponse("<h1>Missing token</h1>", status_code=400)
-    if not re.match(r'^[A-Za-z0-9_\-]+$', token):
-        return HTMLResponse("<h1>Invalid token</h1>", status_code=400)
+    if not token or not re.match(r'^[A-Za-z0-9_\-]+$', token):
+        return RedirectResponse(f"{CHECKOUT_SITE_URL}/checkout", status_code=302)
     if plan and not re.match(r'^[A-Za-z0-9_\-]+$', plan):
         plan = ""
-
-    return HTMLResponse(f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Orieon Checkout</title>
-<style>
-  *{{margin:0;padding:0;box-sizing:border-box;}}
-  body{{font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',sans-serif;background:#0b0b0d;color:#e8e8e8;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:48px 20px 60px;}}
-  .logo-wrap{{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:6px;}}
-  .logo-name{{font-size:22px;font-weight:400;color:#fff;letter-spacing:-.3px;}}
-  .logo-sub{{font-size:13px;color:#555;margin-top:2px;}}
-  .header{{text-align:center;margin-bottom:28px;}}
-  .card{{width:100%;max-width:500px;background:#131315;border:1px solid #252528;border-radius:16px;overflow:hidden;}}
-  #checkout-inner{{padding:26px 26px 0;}}
-  .plan-switcher{{display:flex;gap:8px;margin-bottom:20px;}}
-  .plan-tab{{flex:1;padding:10px 8px;border-radius:10px;border:1px solid #252528;background:#0d0d0f;color:#666;font-size:13px;font-weight:500;cursor:pointer;text-align:center;transition:all .15s;position:relative;}}
-  .plan-tab:hover{{border-color:#3a3a3e;color:#aaa;}}
-  .plan-tab.active{{border-color:#FF5C1A55;background:#1a1008;color:#e8e8e8;}}
-  .plan-tab .tab-name{{font-weight:600;margin-bottom:1px;}}
-  .plan-tab .tab-price{{font-size:15px;font-weight:700;color:#fff;}}
-  .plan-tab .tab-sub{{font-size:10px;color:#555;margin-top:1px;}}
-  .plan-tab.active .tab-sub{{color:#888;}}
-  .plan-badge{{position:absolute;top:-8px;left:50%;transform:translateX(-50%);background:#FF5C1A;color:#fff;font-size:9px;font-weight:700;padding:2px 7px;border-radius:20px;white-space:nowrap;}}
-  .strike{{text-decoration:line-through;color:#555;font-size:12px;margin-left:6px;}}
-  .savings{{display:inline-block;background:rgba(74,222,128,.12);color:#4ade80;font-size:10px;font-weight:700;padding:2px 8px;border-radius:20px;margin-left:6px;}}
-  .plan-name{{font-size:16px;font-weight:600;color:#e8e8e8;margin-bottom:8px;}}
-  .plan-price-row{{display:flex;align-items:baseline;gap:6px;margin-bottom:4px;flex-wrap:wrap;}}
-  .plan-price{{font-size:36px;font-weight:700;color:#fff;letter-spacing:-1px;}}
-  .plan-period{{font-size:14px;color:#555;}}
-  .plan-desc{{font-size:12px;color:#555;margin-bottom:20px;}}
-  .pay-btn{{display:block;width:100%;padding:15px;border:none;border-radius:10px;background:linear-gradient(135deg,#FF6B2B,#FF4500);color:#fff;font-size:15px;font-weight:700;cursor:pointer;letter-spacing:.2px;transition:filter .15s,transform .1s;margin-bottom:18px;}}
-  .pay-btn:hover{{filter:brightness(1.1);}}
-  .pay-btn:active{{transform:scale(.99);}}
-  .pay-btn:disabled{{opacity:.45;cursor:not-allowed;filter:none;transform:none;}}
-  .divider{{display:flex;align-items:center;gap:10px;margin-bottom:16px;font-size:12px;}}
-  .divider::before,.divider::after{{content:'';flex:1;height:1px;background:#252528;}}
-  .divider-text{{color:#555;white-space:nowrap;}}
-  .security-row{{display:flex;align-items:center;justify-content:space-between;padding:14px 0;border-top:1px solid #1e1e21;}}
-  .security-left{{display:flex;align-items:center;gap:10px;}}
-  .shield{{width:34px;height:34px;background:#1a2e1a;border:1px solid #2a4a2a;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:15px;flex-shrink:0;}}
-  .security-text{{font-size:12px;font-weight:500;color:#ccc;}}
-  .security-sub{{font-size:10px;color:#555;margin-top:1px;}}
-  .card-logos{{display:flex;align-items:center;gap:5px;}}
-  .card-logo{{height:20px;padding:2px 6px;background:#1e1e21;border:1px solid #2a2a2e;border-radius:4px;font-size:9px;font-weight:700;display:flex;align-items:center;color:#aaa;}}
-  .warnings{{border-top:1px solid #1e1e21;padding:14px 0 18px;display:flex;flex-direction:column;gap:10px;}}
-  .warn-item{{display:flex;align-items:flex-start;gap:8px;}}
-  .warn-dot{{width:18px;height:18px;background:rgba(255,92,26,.12);border:1px solid rgba(255,92,26,.25);border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:10px;color:#FF5C1A;font-weight:700;}}
-  .warn-text{{font-size:11px;color:#666;line-height:1.6;}}
-  .vpn-notice{{background:#1a1a0a;border:1px solid #3a3a1a;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:11px;color:#888;line-height:1.6;}}
-  .state{{text-align:center;padding:60px 20px;max-width:380px;}}
-  .state-icon{{margin-bottom:14px;display:flex;justify-content:center;}}
-  .state-title{{font-size:17px;font-weight:600;color:#e8e8e8;margin-bottom:6px;}}
-  .state-sub{{font-size:12px;color:#555;line-height:1.7;}}
-  .spinner{{display:inline-block;width:16px;height:16px;border:2px solid rgba(255,255,255,.15);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:6px;}}
-  @keyframes spin{{to{{transform:rotate(360deg);}}}}
-  .timer-bar{{position:fixed;top:16px;right:20px;display:none;align-items:center;gap:6px;font-size:12px;color:#555;background:#131315;border:1px solid #252528;border-radius:20px;padding:5px 12px;z-index:99999;}}
-  .timer-val{{font-variant-numeric:tabular-nums;font-weight:700;color:#FF5C1A;transition:color .3s;}}
-  .timer-dot{{width:6px;height:6px;border-radius:50%;background:#FF5C1A;transition:background .3s;}}
-  .timer-dot.warn{{animation:pulse 1s ease-in-out infinite;}}
-  @keyframes pulse{{0%,100%{{opacity:1;}}50%{{opacity:.3;}}}}
-  .toast-warn{{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);opacity:0;transition:transform .35s cubic-bezier(.25,.46,.45,.94),opacity .35s;background:#1a1008;border:1px solid #FF5C1A;border-radius:14px;padding:14px 20px;display:flex;align-items:center;gap:12px;z-index:99999;min-width:280px;box-shadow:0 8px 32px rgba(0,0,0,.6);}}
-  .toast-warn.show{{transform:translateX(-50%) translateY(0);opacity:1;}}
-  .toast-warn-icon{{font-size:20px;flex-shrink:0;}}
-  .toast-warn-text{{font-size:13px;color:#e8e8e8;line-height:1.5;}}
-  .toast-warn-text strong{{color:#FF5C1A;}}
-</style>
-</head>
-<body>
-<div class="timer-bar" id="timerBar">
-  <div class="timer-dot" id="timerDot"></div>
-  <span style="color:#666;">Link expires in</span>
-  <span class="timer-val" id="timerVal">15:00</span>
-</div>
-<div class="toast-warn" id="toastWarn">
-  <div class="toast-warn-icon">⏳</div>
-  <div class="toast-warn-text"><strong>5 minutes left</strong> to complete your payment.<br>The page will reload after that.</div>
-</div>
-<div id="app">
-  <div class="state"><div><span class="spinner"></span></div><div class="state-sub" style="margin-top:10px;color:#555;">Loading...</div></div>
-</div>
-<script>
-const TOKEN = "{token}";
-const PRESELECTED_PLAN = "{plan}";
-const API = window.location.origin;
-let userData = null;
-let selectedPlan = null;
-let _timerInterval = null;
-
-let _warnShown = false;
-
-function showToastWarn() {{
-  if (_warnShown) return;
-  _warnShown = true;
-  const t = document.getElementById('toastWarn');
-  if (!t) return;
-  t.classList.add('show');
-  setTimeout(() => {{ t.classList.remove('show'); }}, 8000);
-}}
-
-function startTimer(seconds) {{
-  const bar = document.getElementById('timerBar');
-  const val = document.getElementById('timerVal');
-  const dot = document.getElementById('timerDot');
-  if (!bar || !val) return;
-  bar.style.display = 'flex';
-  let remaining = seconds;
-  function tick() {{
-    const m = Math.floor(remaining / 60);
-    const s = remaining % 60;
-    val.textContent = m + ':' + String(s).padStart(2, '0');
-    if (remaining <= 300) showToastWarn();
-    if (remaining <= 60) {{
-      val.classList.add('warn');
-      dot.classList.add('warn');
-    }}
-    if (remaining <= 0) {{
-      clearInterval(_timerInterval);
-      bar.style.display = 'none';
-      showState('⏱', 'Session expired', 'Your checkout session has timed out.<br><br><button onclick="window.location.reload()" style="margin-top:4px;padding:10px 24px;background:#FF5C1A;color:#fff;border:none;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;">Start Again</button><br><small style="color:#444;font-size:11px;margin-top:10px;display:block;">Already paid? Restart the Orieon app — your license loads automatically.</small>');
-      return;
-    }}
-    remaining--;
-  }}
-  tick();
-  _timerInterval = setInterval(tick, 1000);
-}}
-
-function stopTimer() {{
-  if (_timerInterval) {{ clearInterval(_timerInterval); _timerInterval = null; }}
-  const bar = document.getElementById('timerBar');
-  if (bar) bar.style.display = 'none';
-}}
-
-async function init() {{
-  try {{
-    const res = await fetch(API + '/api/payment/exchange-token', {{
-      method: 'POST', headers: {{'Content-Type':'application/json'}},
-      body: JSON.stringify({{token: TOKEN}}),
-    }});
-    if (!res.ok) {{
-      const err = await res.json().catch(() => ({{}}));
-      const detail = (err.detail || '').toLowerCase();
-      showState(
-        detail.includes('used') ? '✓' : '⚠',
-        detail.includes('used') ? 'Link already used' : detail.includes('expired') ? 'Link expired' : 'Something went wrong',
-        detail.includes('used')
-          ? "This checkout link has already been used. If you completed payment, return to the Orieon app — your subscription activates automatically.<br><br>If not, click <b>Upgrade to Pro</b> in the app again."
-          : detail.includes('expired') ? 'This link expired (valid 5 min). Go back to the app and click Upgrade again.' : (err.detail || 'Invalid link.')
-      );
-      return;
-    }}
-    userData = await res.json();
-    // Load Razorpay SDK now that we know the provider
-    if (userData.provider === 'razorpay') {{
-      await new Promise((resolve) => loadRazorpayIfNeeded('razorpay', resolve));
-    }}
-    if (userData.already_subscribed) {{
-      stopTimer();
-      const name = userData.name || userData.email.split('@')[0];
-      const expiry = userData.expires_at ? new Date(userData.expires_at).toLocaleDateString('en-GB', {{day:'2-digit',month:'short',year:'numeric'}}) : '';
-      const daysLeft = userData.expires_at ? Math.max(0, Math.ceil((new Date(userData.expires_at) - new Date()) / 86400000)) : 0;
-      const tierLabel = userData.tier === 'premium' ? 'Premium' : userData.tier === 'enterprise' ? 'Enterprise' : 'Free Trial';
-      document.getElementById('app').innerHTML = `
-        <div style="text-align:center;padding:60px 24px;max-width:480px;width:100%;">
-          <div style="position:relative;width:72px;height:72px;margin:0 auto 20px;">
-            <div style="width:72px;height:72px;border-radius:50%;border:2px solid rgba(255,92,26,0.4);display:flex;align-items:center;justify-content:center;background:rgba(255,92,26,0.08);">
-              <svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M20 6L9 17l-5-5" stroke="#FF5C1A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </div>
-            <div style="position:absolute;top:-4px;right:-4px;width:10px;height:10px;background:#FF5C1A;border-radius:50%;opacity:0.6;"></div>
-            <div style="position:absolute;bottom:-2px;left:-6px;width:6px;height:6px;background:#FF5C1A;border-radius:50%;opacity:0.4;"></div>
-          </div>
-          <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#fff;">Already subscribed!</h1>
-          <p style="margin:0 0 24px;font-size:13px;color:#666;line-height:1.7;">
-            Hi <strong style="color:#e8e8e8;">${{name}}</strong>, your subscription is active until <strong style="color:#FF5C1A;">${{expiry}}</strong>.
-          </p>
-          <div style="background:#111113;border:1px solid #252528;border-radius:14px;padding:20px;margin-bottom:16px;">
-            <div style="display:flex;align-items:center;gap:14px;padding-bottom:16px;border-bottom:1px solid #1e1e21;margin-bottom:16px;">
-              <div style="width:40px;height:40px;background:rgba(255,92,26,0.12);border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z" fill="#FF5C1A"/></svg>
-              </div>
-              <div style="text-align:left;">
-                <div style="font-size:15px;font-weight:700;color:#fff;">Orieon Premium</div>
-                <div style="font-size:11px;margin-top:3px;display:flex;align-items:center;gap:6px;">
-                  <span style="background:rgba(74,222,128,0.12);color:#4ade80;padding:2px 8px;border-radius:20px;font-weight:600;">● Active</span>
-                  <span style="background:rgba(255,92,26,0.12);color:#FF5C1A;padding:2px 8px;border-radius:20px;font-weight:600;">${{tierLabel}}</span>
-                </div>
-              </div>
-            </div>
-            <div style="display:grid;grid-template-columns:${{userData.payment_method ? '1fr 1fr 1fr' : '1fr 1fr'}};gap:12px;">
-              <div style="background:#0d0d0f;border:1px solid #1e1e21;border-radius:10px;padding:12px;text-align:center;">
-                <div style="font-size:10px;color:#555;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px;">Renews on</div>
-                <div style="font-size:13px;font-weight:700;color:#e8e8e8;">${{expiry}}</div>
-              </div>
-              <div style="background:#0d0d0f;border:1px solid #1e1e21;border-radius:10px;padding:12px;text-align:center;">
-                <div style="font-size:10px;color:#555;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px;">Days left</div>
-                <div style="font-size:13px;font-weight:700;color:#e8e8e8;">${{daysLeft}} days</div>
-              </div>
-              ${{userData.payment_method ? `
-              <div style="background:#0d0d0f;border:1px solid #1e1e21;border-radius:10px;padding:12px;text-align:center;">
-                <div style="font-size:10px;color:#555;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px;">Paid via</div>
-                <div style="font-size:12px;font-weight:700;color:#e8e8e8;">${{userData.payment_method}}</div>
-              </div>` : ''}}
-            </div>
-          </div>
-          <p style="font-size:11px;color:#444;">Close this tab and return to the Orieon app.</p>
-        </div>`;
-      return;
-    }}
-    startTimer(900);
-    renderCheckout();
-  }} catch(e) {{
-    showState('⚠', 'Connection failed', 'Could not reach the server. Check your connection and try again.');
-  }}
-}}
-
-function stateIconSvg(icon) {{
-  // Map the legacy glyph args to clean inline SVGs (no emoji).
-  if (icon === '✓' || icon === 'success') {{
-    return '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 12l2.5 2.5L16 9"></path></svg>';
-  }}
-  // default: warning / error
-  return '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>';
-}}
-
-function showState(icon, title, sub) {{
-  document.getElementById('app').innerHTML = `<div class="state"><div class="state-icon">${{stateIconSvg(icon)}}</div><div class="state-title">${{title}}</div><div class="state-sub">${{sub}}</div></div>`;
-}}
-
-function renderCheckout() {{
-  const pre = PRESELECTED_PLAN && userData.plans.find(p => p.id === PRESELECTED_PLAN);
-  const popular = userData.plans.find(p => p.popular);
-  selectedPlan = pre || popular || userData.plans[0];
-  if (!selectedPlan) {{ showState('⚠', 'No plans available', 'Please contact support.'); return; }}
-
-  const name = userData.name || userData.email.split('@')[0];
-  const isPaddle = userData.provider === 'paddle';
-  const providerLabel = isPaddle ? 'Paddle' : 'Razorpay';
-  const vpnNotice = userData.is_vpn
-    ? `<div class="vpn-notice">⚡ VPN detected — showing USD pricing. Disable your VPN and reload for local pricing.</div>` : '';
-
-  function fmtDuration(days) {{
-    if (days >= 365) return (days/365) + ' year' + (days/365 !== 1 ? 's' : '');
-    if (days >= 30)  return (days/30)  + ' month' + (days/30  !== 1 ? 's' : '');
-    return days + ' days';
-  }}
-
-  function buildSwitcher() {{
-    if (userData.plans.length <= 1) return '';
-    return '<div class="plan-switcher">' + userData.plans.map(p => {{
-      const isActive = p.id === selectedPlan.id;
-      const badge = p.popular ? '<span class="plan-badge">POPULAR</span>' : '';
-      const sub = isPaddle
-        ? `<div class="tab-sub">${{fmtDuration(p.duration_days)}}</div>`
-        : (p.yearly_savings ? `<div class="tab-sub">Save ${{p.yearly_savings}}</div>` : `<div class="tab-sub">${{fmtDuration(p.duration_days)}}</div>`);
-      const priceDisplay = isPaddle ? p.name : p.price;
-      return `<div class="plan-tab ${{isActive?'active':''}}" onclick="selectPlan('${{p.id}}')">${{badge}}<div class="tab-name">${{p.name}}</div><div class="tab-price">${{priceDisplay}}</div>${{sub}}</div>`;
-    }}).join('') + '</div>';
-  }}
-
-  function renderCard() {{
-    if (isPaddle) {{
-      document.getElementById('checkout-inner').innerHTML = `
-        ${{buildSwitcher()}}
-        <div class="plan-name">Orieon Premium — ${{selectedPlan.name}}</div>
-        <div class="plan-price-row">
-          <div class="plan-price" style="font-size:22px;color:#aaa;">Pricing shown at checkout</div>
-        </div>
-        <div class="plan-desc">Exact price shown in your local currency at the next step.</div>
-        <button class="pay-btn" id="payBtn" onclick="startPayment()">Continue to Payment →</button>
-        <div class="divider"><span class="divider-text">Secured by Paddle</span></div>
-        <div class="security-row">
-          <div class="security-left">
-            <div class="shield">✓</div>
-            <div>
-              <div class="security-text">Payment secured by Paddle</div>
-              <div class="security-sub">Your card details are never stored on our servers.</div>
-            </div>
-          </div>
-          <div class="card-logos">
-            <div class="card-logo" style="color:#1a73e8;">VISA</div>
-            <div class="card-logo" style="color:#eb001b;">MC</div>
-          </div>
-        </div>
-        <div class="warnings">
-          <div class="warn-item"><div class="warn-dot">!</div><div class="warn-text">Paddle is a certified Merchant of Record — your payment and tax compliance is handled automatically.</div></div>
-          <div class="warn-item"><div class="warn-dot">!</div><div class="warn-text">Once payment is complete, the Orieon app will detect it automatically. You can close this tab.</div></div>
-        </div>
-      `;
-      return;
-    }}
-    const strikeHtml = selectedPlan.yearly_strike
-      ? `<span class="strike">${{selectedPlan.yearly_strike}}</span><span class="savings">2 months free</span>` : '';
-    document.getElementById('checkout-inner').innerHTML = `
-      ${{buildSwitcher()}}
-      ${{vpnNotice}}
-      <div class="plan-name">${{selectedPlan.name}}</div>
-      <div class="plan-price-row">
-        <div class="plan-price">${{selectedPlan.price}}</div>
-        <div class="plan-period">/ ${{fmtDuration(selectedPlan.duration_days)}}</div>
-        ${{strikeHtml}}
-      </div>
-      <div class="plan-desc">${{selectedPlan.description || 'Orieon Premium'}}</div>
-      <button class="pay-btn" id="payBtn" onclick="startPayment()">Pay ${{selectedPlan.price}}</button>
-      <div class="divider"><span class="divider-text">Secured by Razorpay</span></div>
-      <div class="security-row">
-        <div class="security-left">
-          <div class="shield">✓</div>
-          <div>
-            <div class="security-text">Payment secured by Razorpay</div>
-            <div class="security-sub">Your card details are never stored on our servers.</div>
-          </div>
-        </div>
-        <div class="card-logos">
-          <div class="card-logo" style="color:#1a73e8;">VISA</div>
-          <div class="card-logo" style="color:#eb001b;">MC</div>
-          <div class="card-logo">UPI</div>
-        </div>
-      </div>
-      <div class="warnings">
-        <div class="warn-item"><div class="warn-dot">!</div><div class="warn-text">Your payment is encrypted end-to-end via Razorpay. Card details are never stored on our servers.</div></div>
-        <div class="warn-item"><div class="warn-dot">!</div><div class="warn-text">Once payment is complete, the Orieon app will detect it automatically. You can close this tab.</div></div>
-      </div>
-    `;
-  }}
-
-  window.selectPlan = function(planId) {{
-    selectedPlan = userData.plans.find(p => p.id === planId) || selectedPlan;
-    renderCard();
-  }};
-
-  document.getElementById('app').innerHTML = `
-    <div class="header">
-      <div class="logo-wrap">
-        <img src="https://orieon.in/favicon.ico" alt="Orieon" width="64" height="64" style="border-radius:14px;display:block;">
-        <div class="logo-name">Orieon</div>
-      </div>
-      <div class="logo-sub">Complete your upgrade, ${{name}}</div>
-    </div>
-    <div class="card"><div id="checkout-inner"></div></div>
-  `;
-  renderCard();
-}}
-
-async function startPayment() {{
-  if (!selectedPlan || !userData) return;
-  const btn = document.getElementById('payBtn');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> Creating order...';
-
-  if (userData.provider === 'paddle') {{
-    // Paddle: redirect to Paddle hosted checkout
-    try {{
-      const res = await fetch(API + '/api/payment/paddle/create-checkout', {{
-        method: 'POST', headers: {{'Content-Type':'application/json'}},
-        body: JSON.stringify({{user_id: userData.user_id, plan: selectedPlan.id}}),
-      }});
-      if (!res.ok) {{
-        const err = await res.json().catch(() => ({{}}));
-        throw new Error(err.detail || 'Failed to create checkout');
-      }}
-      const data = await res.json();
-      window.location.href = data.url;
-    }} catch(e) {{
-      btn.disabled = false;
-      btn.textContent = 'Continue to Payment →';
-      showState('⚠', 'Order failed', e.message || 'Could not create your order. Try again from the app.');
-    }}
-    return;
-  }}
-
-  // Razorpay flow
-  try {{
-    const orderRes = await fetch(API + '/api/payment/checkout-order', {{
-      method: 'POST', headers: {{'Content-Type':'application/json'}},
-      body: JSON.stringify({{user_id: userData.user_id, plan: selectedPlan.id}}),
-    }});
-    if (!orderRes.ok) {{
-      const err = await orderRes.json().catch(() => ({{}}));
-      throw new Error(err.detail || 'Failed to create order');
-    }}
-    const order = await orderRes.json();
-    const options = {{
-      key: userData.pub_key,
-      amount: selectedPlan.amount,
-      currency: selectedPlan.currency,
-      name: 'Orieon',
-      description: selectedPlan.name,
-      order_id: order.order_id,
-      prefill: {{email: userData.email, name: userData.name}},
-      theme: {{color: '#FF5C1A'}},
-      handler: async function(response) {{
-        const payload = {{
-          razorpay_order_id: response.razorpay_order_id,
-          razorpay_payment_id: response.razorpay_payment_id,
-          razorpay_signature: response.razorpay_signature,
-          user_id: userData.user_id,
-        }};
-        const MAX_RETRIES = 4;
-        let attempt = 0;
-        const tryVerify = async () => {{
-          attempt++;
-          btn.innerHTML = '<span class="spinner"></span> Verifying' + (attempt > 1 ? ' (attempt ' + attempt + ')...' : '...');
-          try {{
-            const vRes = await fetch(API + '/api/payment/verify', {{
-              method: 'POST', headers: {{'Content-Type':'application/json'}},
-              body: JSON.stringify(payload),
-            }});
-            if (vRes.ok) {{ showSuccess(await vRes.json()); return; }}
-            if (vRes.status === 409) {{ showSuccess({{razorpay_payment_id: response.razorpay_payment_id}}); return; }}
-            btn.disabled = false;
-            btn.textContent = 'Verification failed — contact support (ID: ' + response.razorpay_payment_id + ')';
-          }} catch(e) {{
-            if (attempt < MAX_RETRIES) {{
-              const delay = Math.pow(2, attempt - 1) * 1000;
-              btn.innerHTML = '<span class="spinner"></span> Retrying in ' + (delay/1000) + 's...';
-              await new Promise(r => setTimeout(r, delay));
-              return tryVerify();
-            }}
-            btn.disabled = false;
-            btn.innerHTML = 'Could not reach server — your payment is safe<br><small style="font-weight:400;font-size:10px;opacity:.7">Payment ID: ' + response.razorpay_payment_id + ' — restart the app, your license will load automatically.</small>';
-          }}
-        }};
-        await tryVerify();
-      }},
-      modal: {{ondismiss: function() {{ btn.disabled = false; btn.textContent = 'Pay ' + selectedPlan.price; }}}},
-    }};
-    new Razorpay(options).open();
-  }} catch(e) {{
-    btn.disabled = false;
-    btn.textContent = 'Pay ' + selectedPlan.price;
-    showState('⚠', 'Order failed', e.message || 'Could not create your order. Try again from the app.');
-  }}
-}}
-
-function showSuccess(data) {{
-  stopTimer();
-  const expiresAt = data.expires_at ? new Date(data.expires_at) : null;
-  const fmtDate = d => d ? d.toLocaleDateString('en-GB', {{day:'2-digit',month:'short',year:'numeric'}}) : '—';
-  const txnId = (data.razorpay_payment_id || '').replace('pay_', '');
-  document.getElementById('app').innerHTML = `
-    <div style="text-align:center;padding:60px 24px;max-width:380px;">
-      <div style="width:64px;height:64px;background:rgba(74,222,128,.12);border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" stroke="#4ade80" stroke-width="1.5"/><path d="M7 12.5l3.5 3.5 6.5-7" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </div>
-      <h1 style="margin:0 0 8px;font-size:20px;font-weight:700;color:#fff;">Payment Successful!</h1>
-      <p style="margin:0 0 20px;font-size:12px;color:#666;line-height:1.7;">Your Orieon Premium subscription is now active. A receipt has been sent to your email.</p>
-      <div style="background:#161618;border:1px solid #2a2a2e;border-radius:10px;padding:14px 16px;font-size:12px;color:#555;line-height:1.7;">
-        Valid until <strong style="color:#ccc;">${{fmtDate(expiresAt)}}</strong><br>
-        ${{txnId ? 'Txn: <span style="font-family:monospace;">' + txnId + '</span>' : ''}}
-      </div>
-      <p style="margin-top:16px;font-size:11px;color:#444;">The Orieon app has been notified. You can close this tab.</p>
-    </div>`;
-}}
-
-// For Razorpay, load SDK. For Paddle, no SDK needed (redirect flow).
-function loadRazorpayIfNeeded(provider, cb) {{
-  if (provider !== 'razorpay') {{ cb(); return; }}
-  const s = document.createElement('script');
-  s.src = 'https://checkout.razorpay.com/v1/checkout.js';
-  s.onload = cb;
-  s.onerror = () => cb(true);
-  document.body.appendChild(s);
-}}
-
-init();
-</script>
-</body>
-</html>""", status_code=200, headers={"Content-Type": "text/html; charset=utf-8"})
+    plan_param = f"&plan={plan}" if plan else ""
+    return RedirectResponse(f"{CHECKOUT_SITE_URL}/checkout?token={token}{plan_param}", status_code=302)

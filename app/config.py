@@ -17,6 +17,12 @@ class Settings(BaseSettings):
             return self.DATABASE_URL_PROD
         return self.DATABASE_URL_TEST
 
+    # Max concurrent DB-writing requests across this instance, kept comfortably
+    # under Neon's connection ceiling so a traffic burst queues in-process
+    # (db_concurrency.py) instead of every request opening a connection at once.
+    DB_WRITE_CONCURRENCY_LIMIT: int = 40
+    DB_WRITE_QUEUE_TIMEOUT_SECONDS: float = 8.0
+
     # JWT / License signing — required in all environments, same keys everywhere
     RSA_PRIVATE_KEY: str = ""
     RSA_PUBLIC_KEY: str = ""

@@ -104,6 +104,9 @@ class BenchmarkRequest(BaseModel):
 async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(get_db)):
     now = datetime.now(timezone.utc)
 
+    ping_key = body.hardware_id or (request.client.host if request.client else "unknown")
+    require_rate_limit(f"telemetry-ping:{ping_key}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
+
     # Parse client timestamp
     client_date = None
     if body.timestamp:

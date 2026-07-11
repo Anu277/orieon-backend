@@ -13,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
 from ...database import get_db
+from ...db_concurrency import db_write_slot
 from ...deps import get_current_user
 from ...geo import get_client_ip
 from ...models import ActivationCode, CheckoutToken, Device, License, Payment, User
 from .activation import _activate_license, _guard_no_active_premium, complete_payment_activation
+from .checkout import CHECKOUT_TOKEN_TTL
 from .plans import _resolve_geo, get_paddle_plan, get_plan, paddle_request
 
 logger = logging.getLogger("orieon.payment")
@@ -89,14 +91,20 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
     except ValueError:
         raise HTTPException(400, "Invalid user_id format")
 
+    async with db_write_slot():
+        return await _paddle_create_checkout_impl(request, db, user_id, plan_key, paddle_plan)
+
+
+async def _paddle_create_checkout_impl(request: Request, db: AsyncSession, user_id: str, plan_key: str, paddle_plan: dict):
     recent_token = await db.execute(
         select(CheckoutToken).where(
             CheckoutToken.user_id == user_id,
             CheckoutToken.used == True,
-            CheckoutToken.created_at > datetime.now(timezone.utc) - timedelta(minutes=10),
-        )
+            CheckoutToken.created_at > datetime.now(timezone.utc) - CHECKOUT_TOKEN_TTL,
+        ).order_by(CheckoutToken.created_at.desc())
     )
-    if not recent_token.scalars().first():
+    checkout_token = recent_token.scalars().first()
+    if not checkout_token:
         raise HTTPException(403, "No valid checkout session")
 
     user = await db.get(User, user_id)
@@ -127,11 +135,13 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
     logger.info(f"Paddle transaction response: {checkout_data}")
     checkout_url = checkout_data["data"]["checkout"]["url"]
 
-    dev_result = await db.execute(
-        select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
-    )
-    device = dev_result.scalar_one_or_none()
-    hw_id = device.hardware_id if device else ""
+    hw_id = checkout_token.device_id
+    if not hw_id:
+        dev_result = await db.execute(
+            select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
+        )
+        device = dev_result.scalar_one_or_none()
+        hw_id = device.hardware_id if device else ""
 
     txn_id = checkout_data["data"]["id"]
     payment = Payment(
@@ -184,6 +194,11 @@ async def paddle_verify_transaction(
     if not txn_id:
         raise HTTPException(400, "Missing transaction_id")
 
+    async with db_write_slot():
+        return await _paddle_verify_transaction_impl(txn_id, db, current_user)
+
+
+async def _paddle_verify_transaction_impl(txn_id: str, db: AsyncSession, current_user: User):
     # Already processed via webhook? Use row lock to prevent race condition
     existing = await db.execute(
         select(ActivationCode).where(ActivationCode.payment_id == txn_id).with_for_update()

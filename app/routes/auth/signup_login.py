@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth_utils import enforce_password_policy, hash_password, verify_password
 from ...config import settings as app_settings
 from ...database import get_db
+from ...db_concurrency import db_write_slot
 from ...geo import geolocate_ip, get_client_ip
 from ...security import log_security_alert
 from ...deps import get_current_user, get_free_trial_months, get_max_devices, get_max_trial_devices, require_app_client
@@ -93,6 +94,15 @@ async def generate_device_signature(
 async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depends(get_db), _: None = Depends(require_app_client)):
     if not app_settings.ENABLE_SIGNUPS:
         raise HTTPException(status_code=503, detail="Signups are temporarily closed. Please try again later.")
+    if not body.terms_accepted:
+        raise HTTPException(422, "You must accept the Terms of Service and Privacy Policy to create an account.")
+    enforce_password_policy(body.password)
+
+    async with db_write_slot():
+        return await _signup_impl(body, request, db)
+
+
+async def _signup_impl(body: SignupRequest, request: Request, db: AsyncSession):
     # Check duplicate email
     existing = await db.execute(select(User).where(User.email == body.email.lower()))
     existing_user = existing.scalar_one_or_none()
@@ -107,11 +117,6 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
             _asyncio.create_task(send_verification_email(existing_user.email, verification_code, existing_user.name or ""))
             raise HTTPException(409, "unverified_resent")
         raise HTTPException(409, "Email already exists")
-
-    if not body.terms_accepted:
-        raise HTTPException(422, "You must accept the Terms of Service and Privacy Policy to create an account.")
-
-    enforce_password_policy(body.password)
 
     # Create user
     ip = get_client_ip(request)
@@ -365,6 +370,11 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     email_key = f"login-email:{body.email.lower()}"
     require_rate_limit(email_key, 5, 300, "Too many login attempts for this email. Please wait {retry_after} seconds.")
 
+    async with db_write_slot():
+        return await _login_impl(body, request, db)
+
+
+async def _login_impl(body: LoginRequest, request: Request, db: AsyncSession):
     # Find user
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     user = result.scalar_one_or_none()

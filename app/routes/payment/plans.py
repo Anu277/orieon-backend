@@ -13,6 +13,7 @@ from ...config import settings
 from ...database import get_db
 from ...geo import geolocate_ip, get_client_ip
 from ...models import Plan
+from ...rate_limit_helper import require_rate_limit
 
 logger = logging.getLogger("orieon.payment")
 router = APIRouter()
@@ -159,6 +160,7 @@ async def get_plan(db, plan_id: str) -> dict | None:
 @router.get("/plans")
 async def get_plans(request: Request, db: AsyncSession = Depends(get_db)):
     """Return geo-aware pricing. Country detected server-side from IP."""
+    require_rate_limit(f"payment-plans:{get_client_ip(request)}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
     from ...models import Setting as _Setting
     payment_mode_row = await db.get(_Setting, "PAYMENT_MODE")
     payment_mode = payment_mode_row.value if payment_mode_row else "paid"

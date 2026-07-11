@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
+from ..db_concurrency import db_write_slot
 from ..deps import get_current_user, get_max_devices
 from ..license_utils import sign_license, verify_license
 from ..models import ActivationCode, Device, License, User
@@ -64,6 +65,11 @@ class ActivateRequest(BaseModel):
 
 @router.post("/validate")
 async def validate_license(body: ValidateRequest, db: AsyncSession = Depends(get_db)):
+    async with db_write_slot():
+        return await _validate_license_impl(body, db)
+
+
+async def _validate_license_impl(body: ValidateRequest, db: AsyncSession):
     # If PAYMENT_MODE=free, skip all license checks — everyone gets premium
     from ..models import Setting as _Setting
     payment_mode_row = await db.get(_Setting, "PAYMENT_MODE")
@@ -144,15 +150,21 @@ async def validate_license(body: ValidateRequest, db: AsyncSession = Depends(get
 
 @router.post("/activate")
 async def activate_code(body: ActivateRequest, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
-    # user_id is always derived from JWT — body.user_id is ignored
-    user = current_user
-
     # Rate limit: 5 attempts per 15 minutes per user
     rl_key = f"activate:{current_user.id}"
     require_rate_limit(rl_key, 5, 900, "Too many activation attempts. Please wait {retry_after} seconds.")
     # Global rate limit per code — blocks multi-account brute force on the same code
     code_rl_key = f"activate-code:{body.activation_code}"
     require_rate_limit(code_rl_key, 10, 3600, "Too many attempts on this code. Please wait {retry_after} seconds.")
+
+    async with db_write_slot():
+        return await _activate_code_impl(body, db, current_user)
+
+
+async def _activate_code_impl(body: ActivateRequest, db: AsyncSession, current_user: User):
+    # user_id is always derived from JWT — body.user_id is ignored
+    user = current_user
+
     # Find and lock activation code atomically (prevents race condition)
     result = await db.execute(
         select(ActivationCode)
