@@ -143,18 +143,7 @@ async def admin_change_password(body: ChangePasswordRequest, request: Request, d
     """Change admin password. Requires current password."""
     from ...auth_utils import verify_password, hash_password
 
-    # Get current admin from session
-    token = request.headers.get("x-admin-token", "")
-    if not token:
-        raise HTTPException(403, "No session token")
-    sess_result = await db.execute(select(AdminSession).where(AdminSession.token == token))
-    session = sess_result.scalar_one_or_none()
-    if not session or not session.admin_user_id:
-        raise HTTPException(403, "Invalid session")
-
-    admin = await db.get(AdminUser, session.admin_user_id)
-    if not admin:
-        raise HTTPException(404, "Admin user not found")
+    admin = await _get_admin_from_session(request, db)
 
     if not verify_password(body.current_password, admin.password_hash):
         raise HTTPException(403, "Current password is incorrect")

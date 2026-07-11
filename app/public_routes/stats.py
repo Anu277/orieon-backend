@@ -124,6 +124,8 @@ async def record_visit(request: Request):
 
     _visit_seen[ip_hash] = now_ts
 
+    from ..geo import geolocate_ip
+
     now = datetime.now(timezone.utc)
     async with async_session() as db:
         existing = (await db.execute(
@@ -135,11 +137,9 @@ async def record_visit(request: Request):
             existing.last_seen = now
             # Fill country if missing
             if not existing.country:
-                from ..geo import geolocate_ip
                 geo = await geolocate_ip(ip)
                 existing.country = geo.get("country_code", "")
         else:
-            from ..geo import geolocate_ip
             geo = await geolocate_ip(ip)
             db.add(SiteVisit(ip_hash=ip_hash, visit_count=1, country=geo.get("country_code", ""), first_seen=now, last_seen=now))
 

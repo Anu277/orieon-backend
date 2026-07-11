@@ -19,6 +19,20 @@ from .schemas import ResendVerificationRequest, VerifyEmailRequest, VerifyResetC
 
 router = APIRouter()
 
+_OTP_TTL_SECONDS = 600  # 10 minutes
+
+
+async def _check_otp_not_expired(db: AsyncSession, user: User, expired_message: str) -> None:
+    """Clears the OTP and raises 400 if it's older than 10 minutes."""
+    if not user.verification_code_sent_at:
+        return
+    age = (datetime.now(timezone.utc) - user.verification_code_sent_at).total_seconds()
+    if age > _OTP_TTL_SECONDS:
+        user.verification_code = None
+        user.verification_code_sent_at = None
+        await db.commit()
+        raise HTTPException(400, expired_message)
+
 
 @router.post("/verify-email")
 async def verify_email(body: VerifyEmailRequest, request: Request, db: AsyncSession = Depends(get_db)):
@@ -48,15 +62,7 @@ async def verify_email(body: VerifyEmailRequest, request: Request, db: AsyncSess
     if user.email_verified:
         return {"message": "Already verified"}
 
-    # Check 10-minute expiry
-    if user.verification_code_sent_at:
-        age = (datetime.now(timezone.utc) - user.verification_code_sent_at).total_seconds()
-        if age > 600:  # 10 minutes
-            # Clear expired code so it can't be reused
-            user.verification_code = None
-            user.verification_code_sent_at = None
-            await db.commit()
-            raise HTTPException(400, "Verification code expired. Please request a new one.")
+    await _check_otp_not_expired(db, user, "Verification code expired. Please request a new one.")
 
     import hmac as _hmac
     if not user.verification_code or not _hmac.compare_digest(user.verification_code, body.code):
@@ -122,14 +128,7 @@ async def verify_reset_code(
     if user is None:
         raise HTTPException(400, "Invalid code")
 
-    # Check expiry (10 minutes)
-    if user.verification_code_sent_at:
-        age = (datetime.now(timezone.utc) - user.verification_code_sent_at).total_seconds()
-        if age > 600:
-            user.verification_code = None
-            user.verification_code_sent_at = None
-            await db.commit()
-            raise HTTPException(400, "Code expired. Please request a new one.")
+    await _check_otp_not_expired(db, user, "Code expired. Please request a new one.")
 
     import hmac as _hmac
     if not user.verification_code or not _hmac.compare_digest(user.verification_code, body.code.strip()):

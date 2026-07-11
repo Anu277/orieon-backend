@@ -3,13 +3,19 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database import get_db
 from ...models import Device, License, Telemetry, User
 
 router = APIRouter()
+
+
+async def _active_users_since(db: AsyncSession, since: datetime) -> int:
+    return (
+        await db.execute(select(func.count()).select_from(User).where(User.last_login >= since))
+    ).scalar()
 
 
 @router.get("/metrics")
@@ -20,21 +26,9 @@ async def get_metrics(db: AsyncSession = Depends(get_db)):
     month_ago = now - timedelta(days=30)
 
     total_users = (await db.execute(select(func.count()).select_from(User))).scalar()
-    active_today = (
-        await db.execute(
-            select(func.count()).select_from(User).where(User.last_login >= today_start)
-        )
-    ).scalar()
-    active_week = (
-        await db.execute(
-            select(func.count()).select_from(User).where(User.last_login >= week_ago)
-        )
-    ).scalar()
-    active_month = (
-        await db.execute(
-            select(func.count()).select_from(User).where(User.last_login >= month_ago)
-        )
-    ).scalar()
+    active_today = await _active_users_since(db, today_start)
+    active_week = await _active_users_since(db, week_ago)
+    active_month = await _active_users_since(db, month_ago)
     devices_count = (
         await db.execute(select(func.count()).select_from(Device))
     ).scalar()
@@ -74,7 +68,6 @@ async def get_metrics(db: AsyncSession = Depends(get_db)):
     ).scalar()
 
     # Daily active users (last 30 days) — single query instead of 30 loops
-    from sqlalchemy import text, cast, Date
     thirty_days_ago = today_start - timedelta(days=30)
     dau_result = await db.execute(
         text("""
@@ -93,7 +86,6 @@ async def get_metrics(db: AsyncSession = Depends(get_db)):
     ]
 
     # Database storage stats
-    from sqlalchemy import text
     db_size = {}
     try:
         # Total database size
@@ -193,7 +185,6 @@ async def get_analytics(db: AsyncSession = Depends(get_db)):
     )).all()
 
     # Recent telemetry — extract screen, OS, timezone, language from payload
-    from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
     recent_events = (await db.execute(
         select(Telemetry.payload)
         .where(Telemetry.event_type == "app_start")

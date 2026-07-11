@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ..config import settings as app_settings
+from ..moderation import reject_disposable_email, reject_profanity_or_hate
 
 router = APIRouter()
 
@@ -49,44 +50,8 @@ async def contact_form(body: ContactRequest, request: Request):
     if not name or not message:
         raise HTTPException(status_code=422, detail="Name and message are required.")
 
-    try:
-        import os as _os
-        _domains_file = _os.path.join(_os.path.dirname(__file__), "..", "static", "disposable_domains.txt")
-        _disposable = set(open(_domains_file, encoding="utf-8").read().splitlines())
-        _email_domain = email.split("@")[-1].lower()
-        if _email_domain in _disposable:
-            raise HTTPException(status_code=422, detail="Disposable or temporary email addresses are not accepted.")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
-
-    try:
-        import valx
-        hate_result = valx.detect_hate_speech(message)
-        if hate_result[0] != "No Hate and Offensive Speech":
-            raise HTTPException(status_code=422, detail="junk_message")
-        prof_result = valx.detect_profanity(message)
-        if prof_result:
-            raise HTTPException(status_code=422, detail="junk_message")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
-
-    try:
-        import os as _os
-        from better_profanity import profanity as _prof
-        _prof.load_censor_words()
-        _extra = _os.path.join(_os.path.dirname(__file__), "..", "static", "extra_profanity.txt")
-        if _os.path.exists(_extra):
-            _prof.add_censor_words(open(_extra, encoding="utf-8").read().splitlines())
-        if _prof.contains_profanity(message):
-            raise HTTPException(status_code=422, detail="junk_message")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    reject_disposable_email(email)
+    reject_profanity_or_hate(message)
 
     from ..email_service import send_contact_email
     import asyncio

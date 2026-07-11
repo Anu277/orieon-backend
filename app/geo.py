@@ -88,20 +88,12 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
     cache = {}
 
     # India entry from DB
-    india_monthly_display = _format_amount(india_monthly, "INR")
-    india_yearly_display = _format_amount(india_yearly, "INR")
-    india_strike = _format_amount(india_monthly * 12, "INR")
-    india_savings = _format_amount(india_monthly * 12 - india_yearly, "INR")
-
     cache["IN"] = {
         "country_code": "IN",
         "currency": "INR",
         "monthly": india_monthly,
         "yearly": india_yearly,
-        "monthly_display": india_monthly_display,
-        "yearly_display": india_yearly_display,
-        "yearly_strike_display": india_strike,
-        "yearly_savings_display": india_savings,
+        **_display_fields(india_monthly, india_yearly, "INR"),
         "provider": "razorpay",
         "monthly_name": india_monthly_name,
         "yearly_name": india_yearly_name,
@@ -123,10 +115,7 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
             "currency": cur,
             "monthly": m,
             "yearly": y,
-            "monthly_display": _format_amount(m, cur),
-            "yearly_display": _format_amount(y, cur),
-            "yearly_strike_display": _format_amount(m * 12, cur),
-            "yearly_savings_display": _format_amount(m * 12 - y, cur),
+            **_display_fields(m, y, cur),
             "provider": p["provider"],
             "monthly_name": india_monthly_name,
             "yearly_name": india_yearly_name,
@@ -145,10 +134,7 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
         "currency": cur,
         "monthly": m,
         "yearly": y,
-        "monthly_display": _format_amount(m, cur),
-        "yearly_display": _format_amount(y, cur),
-        "yearly_strike_display": _format_amount(m * 12, cur),
-        "yearly_savings_display": _format_amount(m * 12 - y, cur),
+        **_display_fields(m, y, cur),
         "provider": p["provider"],
         "monthly_name": india_monthly_name,
         "yearly_name": india_yearly_name,
@@ -217,6 +203,17 @@ COUNTRY_PRICING: dict[str, dict] = {
 _DEFAULT_PRICING = {"currency": "USD", "monthly": 900, "yearly": 7900, "provider": "paddle"}
 
 
+def _display_fields(monthly: int, yearly: int, currency: str) -> dict:
+    """monthly/yearly/strike/savings display strings for a monthly+yearly price pair."""
+    strike = monthly * 12
+    return {
+        "monthly_display": _format_amount(monthly, currency),
+        "yearly_display": _format_amount(yearly, currency),
+        "yearly_strike_display": _format_amount(strike, currency),
+        "yearly_savings_display": _format_amount(strike - yearly, currency),
+    }
+
+
 def _format_amount(amount: int, currency: str) -> str:
     """Human-readable price string."""
     symbols = {
@@ -263,18 +260,7 @@ async def get_pricing_for_country(country_code: str, is_vpn: bool = False, db=No
         pricing["is_vpn"] = False
         pricing["country_code"] = country_code.upper()
 
-    cur = pricing["currency"]
-    pricing["monthly_display"] = _format_amount(pricing["monthly"], cur)
-    pricing["yearly_display"] = _format_amount(pricing["yearly"], cur)
-
-    # Strikethrough: monthly × 12
-    monthly_face = pricing["monthly"]
-    strike_raw = monthly_face * 12
-    pricing["yearly_strike_display"] = _format_amount(strike_raw, cur)
-
-    savings_raw = strike_raw - pricing["yearly"]
-    pricing["yearly_savings_display"] = _format_amount(savings_raw, cur)
-
+    pricing.update(_display_fields(pricing["monthly"], pricing["yearly"], pricing["currency"]))
     return pricing
 
 

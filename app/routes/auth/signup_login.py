@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...auth_utils import hash_password, verify_password
+from ...auth_utils import enforce_password_policy, hash_password, verify_password
 from ...config import settings as app_settings
 from ...database import get_db
 from ...geo import geolocate_ip, get_client_ip
@@ -111,16 +111,7 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
     if not body.terms_accepted:
         raise HTTPException(422, "You must accept the Terms of Service and Privacy Policy to create an account.")
 
-    if len(body.password) < app_settings.MIN_PASSWORD_LENGTH:
-        raise HTTPException(422, f"Password must be at least {app_settings.MIN_PASSWORD_LENGTH} characters")
-    if app_settings.REQUIRE_PASSWORD_UPPERCASE and not re.search(r'[A-Z]', body.password):
-        raise HTTPException(422, "Password must contain at least one uppercase letter")
-    if app_settings.REQUIRE_PASSWORD_LOWERCASE and not re.search(r'[a-z]', body.password):
-        raise HTTPException(422, "Password must contain at least one lowercase letter")
-    if app_settings.REQUIRE_PASSWORD_DIGIT and not re.search(r'[0-9]', body.password):
-        raise HTTPException(422, "Password must contain at least one digit")
-    if app_settings.REQUIRE_PASSWORD_SYMBOL and not re.search(r'[!@#$%^&*()_+\-=\[\]{}|;:\'",.<>?/\\`~]', body.password):
-        raise HTTPException(422, "Password must contain at least one symbol (!@#$%^&*...)")
+    enforce_password_policy(body.password)
 
     # Create user
     ip = get_client_ip(request)

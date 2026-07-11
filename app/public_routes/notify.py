@@ -5,6 +5,8 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ..moderation import reject_disposable_email
+
 router = APIRouter()
 
 # ── Notify-me rate limit — max 5 submissions per IP per day ──────────────────
@@ -46,17 +48,7 @@ async def notify_me(body: NotifyRequest, request: Request):
     if platform not in ("macos", "linux"):
         raise HTTPException(status_code=422, detail="Invalid platform.")
 
-    try:
-        import os as _os
-        _domains_file = _os.path.join(_os.path.dirname(__file__), "..", "static", "disposable_domains.txt")
-        _disposable = set(open(_domains_file, encoding="utf-8").read().splitlines())
-        _email_domain = email.split("@")[-1].lower()
-        if _email_domain in _disposable:
-            raise HTTPException(status_code=422, detail="Disposable or temporary email addresses are not accepted.")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    reject_disposable_email(email)
 
     already_exists = False
     async with async_session() as db:

@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -110,26 +110,19 @@ async def log_admin_action(
 ):
     """Log an admin action to the audit trail."""
     try:
+        log = AdminAuditLog(
+            session_id=getattr(request.state, 'admin_session_id', None),
+            action=action,
+            endpoint=request.url.path,
+            details=details[:2000],
+            ip_address=request.client.host if request.client else "",
+        )
         if db is None:
             from .database import async_session
             async with async_session() as db:
-                log = AdminAuditLog(
-                    session_id=getattr(request.state, 'admin_session_id', None),
-                    action=action,
-                    endpoint=request.url.path,
-                    details=details[:2000],
-                    ip_address=request.client.host if request.client else "",
-                )
                 db.add(log)
                 await db.commit()
         else:
-            log = AdminAuditLog(
-                session_id=getattr(request.state, 'admin_session_id', None),
-                action=action,
-                endpoint=request.url.path,
-                details=details[:2000],
-                ip_address=request.client.host if request.client else "",
-            )
             db.add(log)
             await db.commit()
     except Exception:  # nosec B110

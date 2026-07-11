@@ -26,7 +26,6 @@ router = APIRouter()
 @router.get("/users/{user_id}/benchmark")
 async def get_user_benchmark(user_id: str, db: AsyncSession = Depends(get_db)):
     """Get benchmark results for a specific user."""
-    from ...models import BenchmarkResult, Device
     # Find all devices for this user
     dev_result = await db.execute(select(Device).where(Device.user_id == user_id))
     devices = dev_result.scalars().all()

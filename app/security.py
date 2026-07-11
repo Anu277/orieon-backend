@@ -1,11 +1,13 @@
 """Security middleware: rate limiting (per-IP + per-device), security headers, tamper alert logging."""
 
+import asyncio
 import json
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
 from fastapi import Request, Response
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .config import settings as app_settings
@@ -223,14 +225,15 @@ async def log_security_alert(
         if severity in ("critical", "high") and app_settings.ADMIN_ALERT_EMAIL:
             try:
                 from .email_service import send_email
+                sev_color = '#FF0000' if severity == 'critical' else '#FF8C00'
                 await send_email(
                     to=app_settings.ADMIN_ALERT_EMAIL,
                     subject=f"[Orieon Alert] {severity.upper()}: {alert_type}",
                     html=f"""
-                    <div style="font-family: monospace; max-width: 600px; padding: 24px; background: #0A0A0A; color: #ccc; border-radius: 12px; border-left: 4px solid {'#FF0000' if severity == 'critical' else '#FF8C00'};">
-                      <h2 style="color: {'#FF0000' if severity == 'critical' else '#FF8C00'}; margin: 0 0 16px 0;">Security Alert: {alert_type}</h2>
+                    <div style="font-family: monospace; max-width: 600px; padding: 24px; background: #0A0A0A; color: #ccc; border-radius: 12px; border-left: 4px solid {sev_color};">
+                      <h2 style="color: {sev_color}; margin: 0 0 16px 0;">Security Alert: {alert_type}</h2>
                       <table style="font-size: 13px; color: #999; border-collapse: collapse;">
-                        <tr><td style="padding: 4px 12px 4px 0; color: #666;">Severity</td><td style="color: {'#FF0000' if severity == 'critical' else '#FF8C00'}; font-weight: bold;">{severity}</td></tr>
+                        <tr><td style="padding: 4px 12px 4px 0; color: #666;">Severity</td><td style="color: {sev_color}; font-weight: bold;">{severity}</td></tr>
                         <tr><td style="padding: 4px 12px 4px 0; color: #666;">Endpoint</td><td>{endpoint}</td></tr>
                         <tr><td style="padding: 4px 12px 4px 0; color: #666;">Source IP</td><td>{source_ip}</td></tr>
                         <tr><td style="padding: 4px 12px 4px 0; color: #666;">Device ID</td><td>{device_id or '—'}</td></tr>
@@ -299,6 +302,14 @@ class AdminAuditMiddleware(BaseHTTPMiddleware):
         return response
 
 
+def _rate_limited_response(retry_after: int, detail: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"detail": detail, "retry_after": retry_after},
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Per-IP + per-device rate limiting on sensitive endpoints."""
 
@@ -343,7 +354,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             ip_key = f"ip:{ip}:{path}"
             allowed, retry_after = rate_store.check(ip_key, max_req, window)
             if not allowed:
-                import asyncio
                 asyncio.create_task(log_security_alert(
                     alert_type="rate_limit",
                     severity="medium",
@@ -351,15 +361,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     endpoint=path,
                     details=f"IP rate limit: {max_req} requests in {window}s",
                 ))
-                from fastapi.responses import JSONResponse
-                return JSONResponse(
-                    status_code=429,
-                    content={
-                        "detail": f"Too many requests. Please wait {retry_after} seconds.",
-                        "retry_after": retry_after,
-                    },
-                    headers={"Retry-After": str(retry_after)},
-                )
+                return _rate_limited_response(retry_after, f"Too many requests. Please wait {retry_after} seconds.")
 
         # ── Per-device rate limit (for endpoints that send device_id in body,
         # or a nested device_fingerprint.hardware_id like signup/login) ──
@@ -376,7 +378,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     dev_key = f"dev:{device_id}:{path}"
                     allowed, retry_after = rate_store.check(dev_key, max_req, window)
                     if not allowed:
-                        import asyncio
                         asyncio.create_task(log_security_alert(
                             alert_type="rate_limit",
                             severity="medium",
@@ -385,15 +386,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                             endpoint=path,
                             details=f"Device rate limit: {max_req} requests in {window}s",
                         ))
-                        from fastapi.responses import JSONResponse
-                        return JSONResponse(
-                            status_code=429,
-                            content={
-                                "detail": f"This device has reached its limit. Try again in {retry_after} seconds.",
-                                "retry_after": retry_after,
-                            },
-                            headers={"Retry-After": str(retry_after)},
-                        )
+                        return _rate_limited_response(retry_after, f"This device has reached its limit. Try again in {retry_after} seconds.")
             except Exception:  # nosec B110
                 pass  # Body parse failed, skip device check
 

@@ -15,9 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
 from ...database import get_db
+from ...geo import get_client_ip
 from ...models import ActivationCode, CheckoutToken, Device, License, Payment, User
 from .activation import _activate_license, _guard_no_active_premium, complete_payment_activation
-from .plans import _get_client_ip, _resolve_geo, get_plan
+from .plans import _resolve_geo, get_plan
 
 logger = logging.getLogger("orieon.payment")
 router = APIRouter()
@@ -109,7 +110,7 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
     # direct API call or a UI race can't create a second overlapping order.
     await _guard_no_active_premium(db, user)
 
-    ip = _get_client_ip(request)
+    ip = get_client_ip(request)
     geo = await _resolve_geo(request)
 
     # Amount comes straight from the plan's own DB row (India/Razorpay only —

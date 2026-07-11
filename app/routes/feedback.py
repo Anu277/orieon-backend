@@ -12,6 +12,8 @@ from ..config import settings
 from ..database import get_db
 from ..geo import get_client_ip
 from ..models import Device, Notification, Review
+from ..moderation import reject_profanity_or_hate
+from ..rate_limit_helper import require_rate_limit
 from ..security import log_security_alert
 
 router = APIRouter(prefix="/api/feedback", tags=["feedback"])
@@ -108,16 +110,11 @@ async def submit_feedback(
         raise HTTPException(403, "Request expired")
 
     # 3. Rate limits: per-IP (3/day) AND per-device (3/day)
-    from ..security import rate_store
     ip_rl_key = f"feedback-submit:{ip}"
-    ip_allowed, ip_retry = rate_store.check(ip_rl_key, 3, 86400)
-    if not ip_allowed:
-        raise HTTPException(429, f"Too many review submissions. Please wait {ip_retry} seconds.")
+    require_rate_limit(ip_rl_key, 3, 86400, "Too many review submissions. Please wait {retry_after} seconds.")
 
     device_rl_key = f"feedback-device:{body.device_id}"
-    dev_allowed, dev_retry = rate_store.check(device_rl_key, 3, 86400)
-    if not dev_allowed:
-        raise HTTPException(429, f"Too many review submissions from this device. Please wait {dev_retry} seconds.")
+    require_rate_limit(device_rl_key, 3, 86400, "Too many review submissions from this device. Please wait {retry_after} seconds.")
 
     # 4. Upsert — update existing review if present, insert if new (only 1 review per device stored)
     existing_result = await db.execute(
@@ -127,30 +124,7 @@ async def submit_feedback(
 
     # 5. Profanity / hate-speech check on review text
     import html
-    _check_text = body.review.strip()
-    try:
-        import valx
-        if valx.detect_hate_speech(_check_text)[0] != "No Hate and Offensive Speech":
-            raise HTTPException(422, "junk_message")
-        if valx.detect_profanity(_check_text):
-            raise HTTPException(422, "junk_message")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
-    try:
-        import os as _os
-        from better_profanity import profanity as _prof
-        _prof.load_censor_words()
-        _extra = _os.path.join(_os.path.dirname(__file__), "..", "static", "extra_profanity.txt")
-        if _os.path.exists(_extra):
-            _prof.add_censor_words(open(_extra, encoding="utf-8").read().splitlines())
-        if _prof.contains_profanity(_check_text):
-            raise HTTPException(422, "junk_message")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    reject_profanity_or_hate(body.review.strip())
 
     # 6. Store the review (sanitize text fields — strip HTML tags)
     safe_review = html.escape(body.review.strip())
@@ -286,12 +260,9 @@ async def review_status(device_id: str, request: Request, db: AsyncSession = Dep
         raise HTTPException(400, "Invalid device ID")
 
     # Per-IP rate limit: 10 requests per minute (prevents enumeration)
-    from ..security import rate_store
     ip = get_client_ip(request) or "unknown"
     ip_key = f"ip:{ip}:/api/feedback/status"
-    allowed, retry_after = rate_store.check(ip_key, 10, 60)
-    if not allowed:
-        raise HTTPException(429, f"Too many requests. Please wait {retry_after} seconds.")
+    require_rate_limit(ip_key, 10, 60, "Too many requests. Please wait {retry_after} seconds.")
 
     existing = await db.execute(
         select(Review).where(Review.device_id == device_id)

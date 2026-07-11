@@ -21,6 +21,44 @@ from .schemas import (
 router = APIRouter()
 
 
+async def _send_new_device_security_email(db: AsyncSession, current_user: User, device: Device, device_name: str) -> None:
+    """First-login-on-this-device email listing all registered devices. Fire-and-forget."""
+    all_dev_result = await db.execute(
+        select(Device).where(Device.user_id == current_user.id).order_by(Device.last_seen.desc())
+    )
+    all_devs = all_dev_result.scalars().all()
+    devices_used = len(all_devs)
+    max_devices = await get_max_devices(db)
+    all_devices_list = [
+        {
+            "name": d.device_name or "Unnamed device",
+            "cpu": d.cpu_model or "",
+            "gpu": d.gpu_name or "",
+            "ram_mb": d.ram_mb or 0,
+            "last_ip": d.last_ip or "",
+            "last_seen": d.last_seen.strftime("%d %b %Y") if d.last_seen else "",
+            "is_new": str(d.id) == str(device.id),
+        }
+        for d in all_devs
+    ]
+    import asyncio
+    geo = await geolocate_ip(device.last_ip or "")
+    asyncio.create_task(send_new_device_email(
+        to=current_user.email,
+        name=current_user.name or "",
+        device_name=device_name,
+        ip=device.last_ip or "",
+        cpu=device.cpu_model or "",
+        gpu=device.gpu_name or "",
+        ram_mb=device.ram_mb or 0,
+        geo_city=geo.get("city") or current_user.geo_city or "",
+        geo_country=geo.get("country_code") or current_user.geo_country or "",
+        devices_used=devices_used,
+        devices_limit=max_devices,
+        all_devices=all_devices_list,
+    ))
+
+
 @router.post("/save-benchmark")
 async def save_benchmark(
     body: SaveBenchmarkRequest,
@@ -119,41 +157,7 @@ async def update_device_name(
     if not device.security_email_sent:
         device.security_email_sent = True
         await db.commit()
-        from sqlalchemy import func as sql_func
-        all_dev_result = await db.execute(
-            select(Device).where(Device.user_id == current_user.id).order_by(Device.last_seen.desc())
-        )
-        all_devs = all_dev_result.scalars().all()
-        devices_used = len(all_devs)
-        max_devices = await get_max_devices(db)
-        all_devices_list = [
-            {
-                "name": d.device_name or "Unnamed device",
-                "cpu": d.cpu_model or "",
-                "gpu": d.gpu_name or "",
-                "ram_mb": d.ram_mb or 0,
-                "last_ip": d.last_ip or "",
-                "last_seen": d.last_seen.strftime("%d %b %Y") if d.last_seen else "",
-                "is_new": str(d.id) == str(device.id),
-            }
-            for d in all_devs
-        ]
-        import asyncio
-        _geo2 = await geolocate_ip(device.last_ip or "")
-        asyncio.create_task(send_new_device_email(
-            to=current_user.email,
-            name=current_user.name or "",
-            device_name=device.device_name,
-            ip=device.last_ip or "",
-            cpu=device.cpu_model or "",
-            gpu=device.gpu_name or "",
-            ram_mb=device.ram_mb or 0,
-            geo_city=_geo2.get("city") or current_user.geo_city or "",
-            geo_country=_geo2.get("country_code") or current_user.geo_country or "",
-            devices_used=devices_used,
-            devices_limit=max_devices,
-            all_devices=all_devices_list,
-        ))
+        await _send_new_device_security_email(db, current_user, device, device.device_name)
 
     return {"ok": True}
 
@@ -179,40 +183,7 @@ async def skip_device_name(
     if not device.security_email_sent:
         device.security_email_sent = True
         await db.commit()
-        all_dev_result = await db.execute(
-            select(Device).where(Device.user_id == current_user.id).order_by(Device.last_seen.desc())
-        )
-        all_devs = all_dev_result.scalars().all()
-        devices_used = len(all_devs)
-        max_devices = await get_max_devices(db)
-        all_devices_list = [
-            {
-                "name": d.device_name or "Unnamed device",
-                "cpu": d.cpu_model or "",
-                "gpu": d.gpu_name or "",
-                "ram_mb": d.ram_mb or 0,
-                "last_ip": d.last_ip or "",
-                "last_seen": d.last_seen.strftime("%d %b %Y") if d.last_seen else "",
-                "is_new": str(d.id) == str(device.id),
-            }
-            for d in all_devs
-        ]
-        import asyncio
-        _geo3 = await geolocate_ip(device.last_ip or "")
-        asyncio.create_task(send_new_device_email(
-            to=current_user.email,
-            name=current_user.name or "",
-            device_name=device.device_name or "My Device",
-            ip=device.last_ip or "",
-            cpu=device.cpu_model or "",
-            gpu=device.gpu_name or "",
-            ram_mb=device.ram_mb or 0,
-            geo_city=_geo3.get("city") or current_user.geo_city or "",
-            geo_country=_geo3.get("country_code") or current_user.geo_country or "",
-            devices_used=devices_used,
-            devices_limit=max_devices,
-            all_devices=all_devices_list,
-        ))
+        await _send_new_device_security_email(db, current_user, device, device.device_name or "My Device")
 
     return {"ok": True}
 

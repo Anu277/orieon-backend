@@ -23,12 +23,8 @@ async def _resolve_geo(request: Request) -> dict:
     if settings.DEV_FORCE_COUNTRY and settings.DEPLOYMENT_ENV != "prod":
         logger.info(f"[geo] DEV_FORCE_COUNTRY override: {settings.DEV_FORCE_COUNTRY}")
         return {"country_code": settings.DEV_FORCE_COUNTRY.upper(), "is_vpn": False}
-    ip = _get_client_ip(request)
+    ip = get_client_ip(request)
     return await geolocate_ip(ip)
-
-
-def _get_client_ip(request: Request) -> str:
-    return get_client_ip(request)
 
 
 def _format_amount_display(amount: int, currency: str) -> str:

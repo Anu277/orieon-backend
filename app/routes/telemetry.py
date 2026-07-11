@@ -17,7 +17,7 @@ from ..config import settings as app_settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import BenchmarkResult, Notification, NotificationRead, Telemetry, User
-from ..security import rate_store
+from ..rate_limit_helper import require_rate_limit
 
 router = APIRouter(prefix="/api/telemetry", tags=["telemetry"])
 
@@ -125,8 +125,7 @@ async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(g
     # Verify user exists before linking telemetry (prevents FK violation on stale user_id)
     resolved_user_id = None
     if body.user_id:
-        from ..models import User as TelUser
-        exists = await db.get(TelUser, body.user_id)
+        exists = await db.get(User, body.user_id)
         if exists:
             resolved_user_id = body.user_id
 
@@ -147,8 +146,7 @@ async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(g
 
     # Update user geo on every app_start (keeps location fresh)
     if body.event == "app_start" and body.user_id and geo:
-        from ..models import User as UserModel
-        user_for_geo = await db.get(UserModel, body.user_id)
+        user_for_geo = await db.get(User, body.user_id)
         if user_for_geo:
             if geo.get("country_code"):
                 user_for_geo.geo_country = geo["country_code"]
@@ -332,9 +330,7 @@ async def receive_tamper_alert(body: TamperAlertRequest, request: Request, db: A
 
     # Rate limit: max 10 tamper alerts per IP per 5 minutes to prevent alert flooding
     ip_key = f"tamper-ip:{ip}"
-    allowed, retry_after = rate_store.check(ip_key, 10, 300)
-    if not allowed:
-        raise HTTPException(429, f"Too many tamper alerts. Retry after {retry_after}s.")
+    require_rate_limit(ip_key, 10, 300, "Too many tamper alerts. Retry after {retry_after}s.")
 
     from ..security import log_security_alert
     import asyncio
@@ -361,9 +357,7 @@ async def submit_benchmark(
 
     # Rate limit: max 3 benchmark submissions per device per 24 hours
     rl_key = f"bench:{body.hardware_id}"
-    allowed, retry_after = rate_store.check(rl_key, 3, 86400)
-    if not allowed:
-        raise HTTPException(429, f"Benchmark already recorded today. Retry after {retry_after}s.")
+    require_rate_limit(rl_key, 3, 86400, "Benchmark already recorded today. Retry after {retry_after}s.")
 
     # Comparison key = best small RTF. Prefer the explicit field; else derive from gpu/cpu
     # so older/newer clients that only send the per-device RTFs still populate it.

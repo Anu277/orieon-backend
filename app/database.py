@@ -1,5 +1,3 @@
-import asyncio
-import logging
 import ssl as _ssl
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -7,8 +5,6 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import DeclarativeBase
 
 from .config import settings
-
-logger = logging.getLogger("orieon.database")
 
 # Strip ?ssl=require from URL (handled via connect_args for asyncpg)
 db_url = settings.DATABASE_URL.split("?")[0]

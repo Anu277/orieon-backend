@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...auth_utils import hash_password
+from ...auth_utils import enforce_password_policy, hash_password
 from ...config import settings as app_settings
 from ...database import get_db
 from ...geo import get_client_ip
@@ -31,12 +31,6 @@ async def forgot_password(
     # Always return success (don't leak whether email exists)
     if user:
         # Clean up any other users' expired reset tokens while we're here (free housekeeping)
-        await db.execute(
-            select(User).where(
-                User.reset_token != None,
-                User.reset_token_expires_at < datetime.now(timezone.utc),
-            )
-        )
         from sqlalchemy import update as _upd
         await db.execute(
             _upd(User)
@@ -95,16 +89,7 @@ async def reset_password(
         raise HTTPException(400, "Reset link expired. Please request a new one.")
 
     # Validate password strength
-    if len(body.new_password) < app_settings.MIN_PASSWORD_LENGTH:
-        raise HTTPException(422, f"Password must be at least {app_settings.MIN_PASSWORD_LENGTH} characters")
-    if app_settings.REQUIRE_PASSWORD_UPPERCASE and not re.search(r'[A-Z]', body.new_password):
-        raise HTTPException(422, "Password must contain at least one uppercase letter")
-    if app_settings.REQUIRE_PASSWORD_LOWERCASE and not re.search(r'[a-z]', body.new_password):
-        raise HTTPException(422, "Password must contain at least one lowercase letter")
-    if app_settings.REQUIRE_PASSWORD_DIGIT and not re.search(r'[0-9]', body.new_password):
-        raise HTTPException(422, "Password must contain at least one digit")
-    if app_settings.REQUIRE_PASSWORD_SYMBOL and not re.search(r'[!@#$%^&*()_+\-=\[\]{}|;:\'",.<>?/\\`~]', body.new_password):
-        raise HTTPException(422, "Password must contain at least one symbol (!@#$%^&*...)")
+    enforce_password_policy(body.new_password)
 
     user.password_hash = hash_password(body.new_password)
     user.reset_token = None

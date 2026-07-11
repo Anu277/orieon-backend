@@ -19,7 +19,6 @@ async def get_security_alerts(
     limit: int = Query(50, le=200),
 ):
     """View security alerts enriched with user/device info via hardware_id join."""
-    from sqlalchemy.orm import aliased
     query = select(SecurityAlert).order_by(SecurityAlert.created_at.desc())
     if severity:
         query = query.where(SecurityAlert.severity == severity)

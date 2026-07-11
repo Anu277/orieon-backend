@@ -15,6 +15,15 @@ from ...models import License, Notification, Plan, Setting
 router = APIRouter()
 
 
+def _invalidate_plan_caches() -> None:
+    """Called after any plan/pricing change: clear site-content + plans caches, purge CDN."""
+    from ...main import invalidate_site_content_cache
+    from ...geo import invalidate_plans_cache, purge_plans_cache_bg
+    invalidate_site_content_cache()
+    invalidate_plans_cache()
+    purge_plans_cache_bg()
+
+
 # ── Schemas ──────────────────────────────────────────────────────────────────
 
 
@@ -545,11 +554,7 @@ async def admin_create_plan(body: PlanCreateRequest, request: Request = None, db
         db.add(notif)
 
     await db.commit()
-    from ...main import invalidate_site_content_cache
-    from ...geo import invalidate_plans_cache, purge_plans_cache_bg
-    invalidate_site_content_cache()
-    invalidate_plans_cache()
-    purge_plans_cache_bg()
+    _invalidate_plan_caches()
     price_str = f"₹{body.amount // 100}" if body.currency == "INR" else f"{body.amount // 100} {body.currency}"
     await log_admin_action(request, "plan_created", f"Plan '{body.id}' — {body.name} at {price_str} for {body.duration_days}d", db)
     return {"ok": True, "plan_id": plan.id}
@@ -611,11 +616,7 @@ async def admin_update_plan(plan_id: str, body: PlanUpdateRequest, request: Requ
         db.add(notif)
 
     await db.commit()
-    from ...main import invalidate_site_content_cache
-    from ...geo import invalidate_plans_cache, purge_plans_cache_bg
-    invalidate_site_content_cache()
-    invalidate_plans_cache()
-    purge_plans_cache_bg()
+    _invalidate_plan_caches()
     changed = ', '.join(f'{k}={v}' for k, v in body.model_dump(exclude_none=True).items())
     await log_admin_action(request, "plan_updated", f"Plan '{plan_id}': {changed}", db)
     return {"ok": True, "plan_id": plan.id}
@@ -629,11 +630,7 @@ async def admin_delete_plan(plan_id: str, request: Request = None, db: AsyncSess
         raise HTTPException(404, f"Plan '{plan_id}' not found")
     plan.is_active = False
     await db.commit()
-    from ...main import invalidate_site_content_cache
-    from ...geo import invalidate_plans_cache, purge_plans_cache_bg
-    invalidate_site_content_cache()
-    invalidate_plans_cache()
-    purge_plans_cache_bg()
+    _invalidate_plan_caches()
     await log_admin_action(request, "plan_deleted", f"Plan '{plan_id}' ({plan.name}) deactivated", db)
     return {"ok": True, "deactivated": plan_id}
 

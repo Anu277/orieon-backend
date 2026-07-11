@@ -14,12 +14,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...config import settings
 from ...database import get_db
 from ...deps import get_current_user
+from ...geo import get_client_ip
 from ...models import ActivationCode, CheckoutToken, Device, License, Payment, User
 from .activation import _activate_license, _guard_no_active_premium, complete_payment_activation
-from .plans import _get_client_ip, _resolve_geo, get_paddle_plan, get_plan, paddle_request
+from .plans import _resolve_geo, get_paddle_plan, get_plan, paddle_request
 
 logger = logging.getLogger("orieon.payment")
 router = APIRouter()
+
+
+def _parse_paddle_transaction_fields(data: dict) -> tuple[str, str, str, str, int]:
+    """Extract (customer_id, price_id, currency, invoice_number, amount_cents)
+    from a Paddle transaction payload. Shared by paddle_verify_transaction
+    (polling) and paddle_webhook (transaction.completed) — same payload shape."""
+    customer_id = data.get("customer_id", "")
+    items = data.get("items", [])
+    price_id = items[0].get("price", {}).get("id", "") if items else ""
+    currency = data.get("currency_code", "USD")
+    invoice_number = data.get("invoice_number", "")
+    total = data.get("details", {}).get("totals", {}).get("total", "0")
+    try:
+        amount_cents = int(float(total) * 100) if "." in str(total) else int(total)
+    except Exception:
+        amount_cents = 0
+    return customer_id, price_id, currency, invoice_number, amount_cents
 
 
 def verify_paddle_webhook(body: bytes, sig_header: str) -> dict:
@@ -89,7 +107,7 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
     # license (same guard as the Razorpay path).
     await _guard_no_active_premium(db, user)
 
-    ip = _get_client_ip(request)
+    ip = get_client_ip(request)
     geo = await _resolve_geo(request)
     if geo.get("country_code", "").upper() == "IN" and not geo.get("is_vpn", False):
         raise HTTPException(400, "Paddle is not the payment provider for your region")
@@ -212,19 +230,9 @@ async def paddle_verify_transaction(
     code_str, lic, inv_no, expires_at = await _activate_license(
         db, current_user, plan, plan_key, txn_id, "paddle"
     )
-    paddle_invoice_number = data.get("invoice_number", "")
+    paddle_customer_id, price_id, currency, paddle_invoice_number, amount_cents = _parse_paddle_transaction_fields(data)
     if paddle_invoice_number:
         inv_no = paddle_invoice_number
-
-    paddle_customer_id = data.get("customer_id", "")
-    items = data.get("items", [])
-    price_id = items[0].get("price", {}).get("id", "") if items else ""
-    currency = data.get("currency_code", "USD")
-    total = data.get("details", {}).get("totals", {}).get("total", "0")
-    try:
-        amount_cents = int(float(total) * 100) if "." in str(total) else int(total)
-    except Exception:
-        amount_cents = 0
 
     pay_result = await db.execute(
         select(Payment).where(Payment.user_id == current_user.id, Payment.status == "created")
@@ -311,16 +319,7 @@ async def paddle_webhook(request: Request, db: AsyncSession = Depends(get_db)):
         if not user:
             return {"ok": True, "skipped": "user not found"}
 
-        paddle_customer_id = data.get("customer_id", "")
-        paddle_invoice_number = data.get("invoice_number", "")
-        items = data.get("items", [])
-        price_id = items[0].get("price", {}).get("id", "") if items else ""
-        currency = data.get("currency_code", "USD")
-        total = data.get("details", {}).get("totals", {}).get("total", "0")
-        try:
-            amount_cents = int(float(total) * 100) if "." in str(total) else int(total)
-        except Exception:
-            amount_cents = 0
+        paddle_customer_id, price_id, currency, paddle_invoice_number, amount_cents = _parse_paddle_transaction_fields(data)
 
         code_str, lic, inv_no, expires_at = await _activate_license(
             db, user, plan, plan_key, paddle_txn_id, "paddle"
