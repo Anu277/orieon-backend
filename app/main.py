@@ -73,10 +73,14 @@ app.include_router(updates.router)
 app.include_router(public_router)
 
 
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 # ── HTTP exception handler — logs 4xx/5xx with context ─────────────────────
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
-    ip = request.client.host if request.client else "unknown"
+    ip = _ip(request)
     if exc.status_code >= 500:
         logger.error(f"{request.method} {request.url.path} → {exc.status_code} | IP: {ip} | {exc.detail}")
     elif exc.status_code >= 400:
@@ -89,7 +93,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 async def global_exception_handler(request: Request, exc: Exception):
     if isinstance(exc, HTTPException):
         return await http_exception_handler(request, exc)
-    ip = request.client.host if request.client else "unknown"
+    ip = _ip(request)
     logger.error(
         f"UNHANDLED {request.method} {request.url.path} | IP: {ip} | "
         f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
