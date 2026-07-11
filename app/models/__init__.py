@@ -1,3 +1,4 @@
+from ..database import Base
 from ._shared import new_uuid, utcnow
 from .billing import ActivationCode, CheckoutToken, License, Payment, Plan
 from .content import Notification, NotificationRead, NotificationWebRead, Setting, SiteContent
@@ -14,6 +15,7 @@ from .ops import (
 from .user import AdminAuditLog, AdminSession, AdminUser, Device, User
 
 __all__ = [
+    "Base",
     "new_uuid",
     "utcnow",
     "ActivationCode",
