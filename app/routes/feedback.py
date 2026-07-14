@@ -193,63 +193,89 @@ async def submit_feedback(
     return {"ok": True, "message": "Thank you for your review"}
 
 
+import time as _time
+
+# In-memory cache, keyed by (page, per_page). Served first on every request;
+# the DB is only queried when the cache is empty or older than _REVIEWS_CACHE_TTL.
+# This keeps the public reviews section available (up to 24h stale) even if the
+# DB is briefly unreachable, instead of the section silently vanishing on the frontend.
+_reviews_cache: dict[tuple[int, int], tuple[float, dict]] = {}
+_REVIEWS_CACHE_TTL = 86400  # 24 hours
+
+
 @router.get("")
 async def get_reviews(
     page: int = 1,
     per_page: int = 6,
     db: AsyncSession = Depends(get_db),
 ):
-    """Public endpoint — returns reviews from pro users or website submissions (web- device), paginated."""
+    """Public endpoint — returns reviews from pro users or website submissions (web- device), paginated.
+    Cache-first: serves the in-memory cache when fresh (<24h), refetching from the DB otherwise.
+    If the DB call fails and a cache entry exists (even if stale), that stale entry is served
+    rather than erroring out."""
     from ..models import License
     from sqlalchemy import func, and_, or_
 
     per_page = min(per_page, 20)
     offset = (page - 1) * per_page
+    cache_key = (page, per_page)
 
-    # Show: pro license users OR website submissions (device_id starts with 'web-')
-    pro_user_subq = (
-        select(License.user_id)
-        .where(License.tier != "free_trial", License.is_revoked == False)
-        .distinct()
-        .scalar_subquery()
-    )
+    cached = _reviews_cache.get(cache_key)
+    if cached and (_time.time() - cached[0]) < _REVIEWS_CACHE_TTL:
+        return cached[1]
 
-    base_where = and_(
-        or_(
-            Review.user_id.in_(pro_user_subq),
-            Review.device_id.like("web-%"),
-        ),
-        Review.review != "",
-    )
+    try:
+        # Show: any user with a non-revoked license (any tier, including free_trial) OR website submissions (device_id starts with 'web-')
+        licensed_user_subq = (
+            select(License.user_id)
+            .where(License.is_revoked == False)
+            .distinct()
+            .scalar_subquery()
+        )
 
-    total_result = await db.execute(select(func.count()).select_from(Review).where(base_where))
-    total = total_result.scalar_one()
+        base_where = and_(
+            or_(
+                Review.user_id.in_(licensed_user_subq),
+                Review.device_id.like("web-%"),
+            ),
+            Review.review != "",
+        )
 
-    rows_result = await db.execute(
-        select(Review)
-        .where(base_where)
-        .order_by(Review.created_at.desc())
-        .offset(offset)
-        .limit(per_page)
-    )
-    rows = rows_result.scalars().all()
+        total_result = await db.execute(select(func.count()).select_from(Review).where(base_where))
+        total = total_result.scalar_one()
 
-    return {
-        "total": total,
-        "page": page,
-        "per_page": per_page,
-        "pages": max(1, -(-total // per_page)),
-        "reviews": [
-            {
-                "id": str(r.id),
-                "name": r.name or "Orieon User",
-                "rating": r.rating,
-                "review": r.review,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-            }
-            for r in rows
-        ],
-    }
+        rows_result = await db.execute(
+            select(Review)
+            .where(base_where)
+            .order_by(Review.created_at.desc())
+            .offset(offset)
+            .limit(per_page)
+        )
+        rows = rows_result.scalars().all()
+
+        response = {
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": max(1, -(-total // per_page)),
+            "reviews": [
+                {
+                    "id": str(r.id),
+                    "name": r.name or "Orieon User",
+                    "rating": r.rating,
+                    "review": r.review,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                }
+                for r in rows
+            ],
+        }
+        _reviews_cache[cache_key] = (_time.time(), response)
+        return response
+    except Exception:
+        # DB unreachable — serve stale cache if we have any, rather than a hard error.
+        if cached:
+            return cached[1]
+        raise
 
 
 @router.get("/status/{device_id}")

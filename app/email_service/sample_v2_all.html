@@ -1,0 +1,518 @@
+<!--
+  All 9 real email templates from templates.py, restyled in the approved
+  simple layout. Every dynamic value below is commented with the exact
+  real function parameter it maps to. Sample values shown are placeholders
+  standing in for that real data, for layout review before wiring into
+  templates.py.
+-->
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orieon Email Templates v2, all 9</title>
+  <style type="text/css">
+    body,table,td,a{-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;}
+    table,td{mso-table-lspace:0pt;mso-table-rspace:0pt;}
+    img{-ms-interpolation-mode:bicubic;border:0;outline:none;text-decoration:none;}
+    body{margin:0!important;padding:0!important;width:100%!important;background-color:#eeeeee;}
+    @media only screen and (max-width:520px){
+      .wrap{width:100%!important;max-width:100%!important;}
+      .pad{padding:32px 24px!important;}
+      .code{font-size:30px!important;letter-spacing:7px!important;}
+      .title{font-size:24px!important;}
+    }
+    .label-bar{background:#1a1a1a;color:#fff;font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;padding:10px 20px;}
+  </style>
+</head>
+<body style="margin:0;padding:0;background-color:#eeeeee;">
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       1. send_verification_email(to, code, name="")
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">1 / 9 &middot; send_verification_email</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <!-- {greeting} = _greeting(name) -->
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi Arjun,</p>
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Verify your <span style="color:#FF4D00;">email</span></h1>
+          <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Thanks for creating an Orieon account. Enter this code in the app to verify your email.</p>
+
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.14em;">Your verification code</p>
+          <!-- {code} -->
+          <p class="code" style="margin:0 0 10px;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">482917</p>
+          <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">Expires in <strong style="color:#555555;">30 minutes</strong>.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:48px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You received this email because this address was used to create an Orieon account. This is a one time transactional message required to verify ownership of your email. We don't send marketing emails.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">Didn't create this account? You can safely ignore this email. No account will be activated without email verification.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>. We read and reply to every message ourselves.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/terms" style="color:#888888;text-decoration:underline;">Terms</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/refund" style="color:#888888;text-decoration:underline;">Refund Policy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       2. send_password_reset_email(to, code)
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">2 / 9 &middot; send_password_reset_email</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi there,</p>
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Reset your <span style="color:#FF4D00;">password</span></h1>
+          <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">We received a request to reset your Orieon password. Enter this code in the app to continue.</p>
+
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.14em;">Reset code</p>
+          <!-- {code} -->
+          <p class="code" style="margin:0 0 10px;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">719284</p>
+          <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">Expires in <strong style="color:#555555;">10 minutes</strong>.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:48px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You received this because a password reset was requested for this email address on Orieon.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">Didn't request this? You can safely ignore this email. Your password will not change unless this code is used.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       3. send_password_reset_link(to, reset_url)
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">3 / 9 &middot; send_password_reset_link</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi there,</p>
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Reset your <span style="color:#FF4D00;">password</span></h1>
+          <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Click the button below to set a new password for your Orieon account.</p>
+
+          <!-- {reset_url} -->
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td style="background-color:#FF4D00;border-radius:6px;">
+              <a href="https://orieon.in/reset-password?token=sample" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Reset Password</a>
+            </td>
+          </tr></table>
+
+          <p style="margin:20px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Or copy this link into your browser:</p>
+          <p style="margin:4px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;word-break:break-all;"><a href="https://orieon.in/reset-password?token=sample" style="color:#FF4D00;text-decoration:underline;">https://orieon.in/reset-password?token=sample</a></p>
+          <p style="margin:14px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">Expires in <strong style="color:#555555;">10 minutes</strong>.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:40px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You received this because a password reset was requested for this email address on Orieon.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">Didn't request this? You can safely ignore this email. Your password stays unchanged unless this link is used.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       4. send_waitlist_email(to, platform), "notify me" for Mac / Linux
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">4 / 9 &middot; send_waitlist_email (notify me, macOS/Linux)</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hey there,</p>
+          <!-- {platform_label} = "macOS" if platform == "macos" else "Linux" -->
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">You're on the <span style="color:#FF4D00;">macOS</span> waitlist</h1>
+          <p style="margin:0 0 14px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Thanks for your interest in Orieon for macOS, that genuinely means a lot. macOS support is on our roadmap and your sign up helps us prioritize it faster.</p>
+          <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">The moment macOS support goes live, you'll be the first to know, direct email with the download link, before anyone else.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td style="background-color:#FF4D00;border-radius:6px;">
+              <a href="https://orieon.in/downloads" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">View Downloads</a>
+            </td>
+          </tr></table>
+
+          <div style="height:28px;line-height:28px;font-size:0;">&nbsp;</div>
+
+          <p style="margin:0 0 8px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;">While you wait, if you have access to a Windows machine, Orieon is fully available right now, free during beta with all AI features included.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:40px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You received this because you signed up for the Orieon macOS waitlist at orieon.in.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Questions? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       5. send_contact_email(sender_name, sender_email, message)
+          Internal notification to hello@orieon.in, not a customer email.
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">5 / 9 &middot; send_contact_email (internal, arrives at hello@orieon.in)</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <h1 class="title" style="margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:24px;font-weight:600;line-height:1.2;color:#1a1a1a;">New contact message</h1>
+
+          <p style="margin:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.1em;">From</p>
+          <!-- {sender_name} -->
+          <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#1a1a1a;">Priya Sharma</p>
+          <!-- {sender_email} -->
+          <p style="margin:2px 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;"><a href="mailto:priya@example.com" style="color:#FF4D00;text-decoration:underline;">priya@example.com</a></p>
+
+          <p style="margin:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.1em;">Message</p>
+          <!-- {message} -->
+          <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#444444;line-height:1.7;white-space:pre-wrap;">Hi, I'm having trouble getting the Vulkan build to detect my GPU. Could you help me troubleshoot?</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:32px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Reply to this email to respond directly to the sender. This message was submitted through the contact form at orieon.in.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       6. send_new_device_email(to, name, device_name, ip, cpu, gpu,
+                                 ram_mb, geo_city, geo_country,
+                                 devices_used, devices_limit, all_devices)
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">6 / 9 &middot; send_new_device_email</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:36px;line-height:36px;font-size:0;">&nbsp;</div>
+
+          <!-- {greeting} -->
+          <p style="margin:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1a1a1a;">Hi Arjun,</p>
+          <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#444444;line-height:1.7;">Your account was just signed in from a new device we haven't seen before. If this was you, no action is needed. If you don't recognize this, change your password immediately.</p>
+
+          <!-- {account_url} = SITE_URL + /api/auth/account?email={to} -->
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td style="background-color:#FF4D00;border-radius:6px;">
+              <a href="https://orieon.in/dashboard" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Review Account Activity</a>
+            </td>
+          </tr></table>
+
+          <div style="height:32px;line-height:32px;font-size:0;">&nbsp;</div>
+
+          <!-- {device_label} = device_name or "New Device" -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Device:</strong> Arjun's Laptop</p>
+          <!-- {location} = f"{geo_city}, {geo_country}" -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Location:</strong> Hyderabad, India</p>
+          <!-- {login_time} -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Time:</strong> 14 Jul 2026, 06:42 AM UTC</p>
+          <!-- {devices_used} / {devices_limit} -->
+          <p style="margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Device slots:</strong> 2 of 5 used</p>
+
+          <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;line-height:1.7;">To protect your privacy, we don't store your exact location, only the nearest city, based on your device's network address at sign in.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:40px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You're receiving this because a new device signed in to your Orieon account. We send this automatically every time an unrecognized device is used.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">This was you? No action needed, this device is now remembered. Wasn't you? Change your password immediately and review your active devices from your account dashboard.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Questions about account security? Email us at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/terms" style="color:#888888;text-decoration:underline;">Terms</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       7. send_free_trial_code_email(to, code, name="", trial_months=1)
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">7 / 9 &middot; send_free_trial_code_email</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <!-- {greeting} -->
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi Arjun,</p>
+          <!-- {months_s} = f"{trial_months} month{'s' if trial_months != 1 else ''}" -->
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Your <span style="color:#FF4D00;">6 month</span> free trial code</h1>
+          <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Enter this code in the app to activate your free Pro trial. No card required.</p>
+
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.14em;">Your activation code</p>
+          <!-- {code} -->
+          <p class="code" style="margin:0 0 10px;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">053719</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:48px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You received this because you requested a free trial code for Orieon.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       8. send_welcome_trial_email(to, name, trial_months, expires_at)
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">8 / 9 &middot; send_welcome_trial_email</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <!-- {greeting} -->
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi Arjun,</p>
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Welcome to <span style="color:#FF4D00;">Orieon</span></h1>
+          <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Your email is verified and your account is all set. You're now on a free trial with full Pro access.</p>
+
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Trial:</strong> 6 months free</p>
+          <!-- {exp_fmt} = expires_at formatted -->
+          <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Valid until:</strong> 14 Jan 2027</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td style="background-color:#FF4D00;border-radius:6px;">
+              <a href="https://orieon.in/downloads" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Download Orieon</a>
+            </td>
+          </tr></table>
+
+          <div style="height:24px;line-height:24px;font-size:0;">&nbsp;</div>
+          <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;line-height:1.7;">After your trial, subscribe to keep Pro access. No action needed right now.</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:40px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">You received this because you created and verified an Orieon account. Check your spam folder if you don't see future emails from us.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Questions? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/terms" style="color:#888888;text-decoration:underline;">Terms</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+  <div style="height:20px;background-color:#eeeeee;font-size:0;">&nbsp;</div>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       9. send_license_key_email(to, tier, expires_at, payment_id,
+                                  plan_name, amount, name, invoice_number,
+                                  payment_method, payment_provider, buyer_country)
+       ══════════════════════════════════════════════════════════════════ -->
+  <div class="label-bar">9 / 9 &middot; send_license_key_email (invoice / receipt)</div>
+  <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#ffffff;">
+    <tr><td align="center">
+      <table role="presentation" class="wrap" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;">
+        <tr><td class="pad" style="padding:40px 40px 32px;">
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td><img src="https://orieon.in/orieon-logo-black-200.png" alt="Orieon" width="36" height="36" style="display:block;" /></td>
+            <td style="padding-left:10px;vertical-align:middle;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#1a1a1a;line-height:1;">Orieon</p>
+              <p style="margin:2px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Offline AI Video Player</p>
+            </td>
+          </tr></table>
+
+          <div style="height:40px;line-height:40px;font-size:0;">&nbsp;</div>
+
+          <!-- {first} = name.split()[0] -->
+          <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi Arjun,</p>
+          <!-- {plan_display} = plan_name or f"Orieon {tier_display}" -->
+          <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Your <span style="color:#FF4D00;">Orieon Premium</span> receipt</h1>
+          <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Thanks for subscribing. Your license is active and ready to use.</p>
+
+          <!-- {invoice_no} -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Invoice:</strong> INV-202607-A3F2C</p>
+          <!-- {invoice_date} -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Date:</strong> 14 Jul 2026</p>
+          <!-- {amount_display} -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Amount:</strong> &#8377;1,299</p>
+          <!-- {payment_method}, shown only if provided -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Payment method:</strong> Razorpay, UPI</p>
+          <!-- {txn_display} = payment_id or "N/A" -->
+          <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Transaction ID:</strong> pay_QwErTy12345</p>
+          <!-- {exp_fmt} -->
+          <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Valid until:</strong> 14 Jul 2027</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td style="background-color:#FF4D00;border-radius:6px;">
+              <a href="https://orieon.in/dashboard" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">View Account</a>
+            </td>
+          </tr></table>
+
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:40px;border-top:1px solid #f0f0f0;">
+            <tr><td style="padding-top:20px;">
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;line-height:1.7;">This is your receipt for a purchase made on Orieon. Keep this email for your records.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#999999;line-height:1.7;">Billing questions? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.</p>
+              <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
+                <a href="https://orieon.in" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/privacy" style="color:#888888;text-decoration:underline;">Privacy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/refund" style="color:#888888;text-decoration:underline;">Refund Policy</a>
+                <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="https://orieon.in/help" style="color:#888888;text-decoration:underline;">Help</a>
+              </p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />Huzurabad, Karimnagar District, Telangana 505049, India<br />&copy; 2026 Orieon. All rights reserved.</p>
+            </td></tr>
+          </table>
+
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+
+</body>
+</html>

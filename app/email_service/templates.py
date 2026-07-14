@@ -1,160 +1,121 @@
 """Transactional email template builders."""
 
 from ..config import settings
-from .base import SITE_URL, _base, _greeting, _link
+from .base import SITE_URL, _greeting, _simple_base
 from .transport import send_email
 
 
 async def send_verification_email(to: str, code: str, name: str = "") -> bool:
     greeting = _greeting(name)
 
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">{greeting}</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:30px;font-weight:400;color:#1a1a1a;line-height:1.2;">Verify your <em style="color:#f05a22;">email</em></h1>
-      <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        Thanks for creating an Orieon account. Enter this code in the app to verify your email.
-      </p>
-      <div style="background:#fff9f7;border:1.5px solid #fdd5c0;border-radius:6px;padding:24px 20px;text-align:center;margin-bottom:16px;">
-        <div style="font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#f05a22;text-transform:uppercase;letter-spacing:0.18em;margin-bottom:14px;">Your verification code</div>
-        <div class="mob-code" style="font-family:'Courier New',Courier,monospace;font-size:34px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">{code}</div>
-      </div>
-      <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;text-align:center;">Expires in <strong style="color:#555555;">30 minutes</strong>.</p>
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">{greeting}</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Verify your <span style="color:#FF4D00;">email</span></h1>
+        <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Thanks for creating an Orieon account. Enter this code in the app to verify your email.</p>
+
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.14em;">Your verification code</p>
+        <p class="code" style="margin:0 0 10px;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">{code}</p>
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">Expires in <strong style="color:#555555;">30 minutes</strong>.</p>
     """
 
-    right = f"""
-      <p style="margin:0 0 14px;font-family:Georgia,'Times New Roman',Times,serif;font-size:14px;color:#1a1a1a;">Why verify?</p>
-      <ul style="margin:0;padding:0;list-style:none;">
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Secure your account</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Enable password recovery</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Activate your free trial</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;">&bull;&nbsp; Receive license keys &amp; updates</li>
-      </ul>
-      <div style="margin-top:22px;background:#fff9f7;border:1px solid #fdd5c0;border-radius:5px;padding:14px 16px;">
-        <div style="font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#f05a22;text-transform:uppercase;letter-spacing:0.14em;margin-bottom:4px;">Need help?</div>
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;line-height:1.5;">Email us at {_link("mailto:hello@orieon.in", "hello@orieon.in")}</div>
-      </div>
-    """
+    footer_lines = [
+        "You received this email because this address was used to create an Orieon account. This is a one time transactional message required to verify ownership of your email. We don't send marketing emails.",
+        "Didn't create this account? You can safely ignore this email. No account will be activated without email verification.",
+        'Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>. We read and reply to every message ourselves.',
+    ]
 
     return await send_email(
         to,
         f"{code}: your Orieon verification code",
-        _base("Verify your Orieon account", left, right,
-              "You received this because someone created an Orieon account with your email. If that wasn't you, ignore this."),
+        _simple_base("Verify your Orieon account", body, footer_lines,
+                      [("Privacy", "/privacy"), ("Terms", "/terms"), ("Refund Policy", "/refund"), ("Help", "/help")]),
     )
 
 
 async def send_password_reset_email(to: str, code: str) -> bool:
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">Hi there,</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:30px;font-weight:400;color:#1a1a1a;line-height:1.2;">Reset your <em style="color:#f05a22;">password</em></h1>
-      <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        We received a request to reset your Orieon password. Enter this code in the app to continue.
-      </p>
-      <div style="background:#fff9f7;border:1.5px solid #fdd5c0;border-radius:6px;padding:24px 20px;text-align:center;margin-bottom:16px;">
-        <div style="font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#f05a22;text-transform:uppercase;letter-spacing:0.18em;margin-bottom:14px;">Reset code</div>
-        <div style="font-family:'Courier New',Courier,monospace;font-size:34px;font-weight:700;letter-spacing:10px;color:#c2410c;">{code}</div>
-      </div>
-      <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;text-align:center;">Expires in <strong style="color:#555555;">10 minutes</strong>.</p>
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi there,</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Reset your <span style="color:#FF4D00;">password</span></h1>
+        <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">We received a request to reset your Orieon password. Enter this code in the app to continue.</p>
+
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.14em;">Reset code</p>
+        <p class="code" style="margin:0 0 10px;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">{code}</p>
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">Expires in <strong style="color:#555555;">10 minutes</strong>.</p>
     """
 
-    right = """
-      <div style="background:#fee2e2;border:1px solid #fca5a5;border-radius:5px;padding:14px 16px;margin-bottom:18px;">
-        <div style="font-family:Georgia,'Times New Roman',Times,serif;font-size:13px;color:#dc2626;margin-bottom:4px;">Didn't request this?</div>
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#dc2626;line-height:1.5;">Your account is safe. No changes have been made.</div>
-      </div>
-      <p style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:14px;color:#1a1a1a;">Security tips</p>
-      <ul style="margin:0;padding:0;list-style:none;">
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Use a strong unique password</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Never share your code</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;">&bull;&nbsp; Code expires in 10 min</li>
-      </ul>
-    """
+    footer_lines = [
+        "You received this because a password reset was requested for this email address on Orieon.",
+        "Didn't request this? You can safely ignore this email. Your password will not change unless this code is used.",
+        'Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
+    ]
 
     return await send_email(
         to,
         "Reset your Orieon password",
-        _base("Reset your password", left, right,
-              "If you didn't request this, your account is safe. No changes have been made."),
+        _simple_base("Reset your password", body, footer_lines),
     )
 
 
 async def send_password_reset_link(to: str, reset_url: str) -> bool:
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">Hi there,</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:30px;font-weight:400;color:#1a1a1a;line-height:1.2;">Reset your <em style="color:#f05a22;">password</em></h1>
-      <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        Click the button below to set a new password for your Orieon account.
-      </p>
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%"><tr>
-        <td align="center" style="background-color:#f05a22;border-radius:5px;">
-          <a href="{reset_url}" style="display:inline-block;padding:14px 40px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:bold;color:#ffffff;text-decoration:none;letter-spacing:0.06em;"><span style="color:#ffffff;text-decoration:none;">Reset Password &rarr;</span></a>
-        </td>
-      </tr></table>
-      <p style="margin:14px 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-align:center;">Or copy this link:</p>
-      <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;text-align:center;word-break:break-all;">{reset_url}</p>
-      <p style="margin:14px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;text-align:center;">Expires in <strong style="color:#555555;">10 minutes</strong>.</p>
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hi there,</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Reset your <span style="color:#FF4D00;">password</span></h1>
+        <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Click the button below to set a new password for your Orieon account.</p>
+
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+          <td style="background-color:#FF4D00;border-radius:6px;">
+            <a href="{reset_url}" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Reset Password</a>
+          </td>
+        </tr></table>
+
+        <p style="margin:20px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">Or copy this link into your browser:</p>
+        <p style="margin:4px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;word-break:break-all;"><a href="{reset_url}" style="color:#FF4D00;text-decoration:underline;">{reset_url}</a></p>
+        <p style="margin:14px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">Expires in <strong style="color:#555555;">10 minutes</strong>.</p>
     """
 
-    right = """
-      <div style="background:#fee2e2;border:1px solid #fca5a5;border-radius:5px;padding:14px 16px;margin-bottom:18px;">
-        <div style="font-family:Georgia,'Times New Roman',Times,serif;font-size:13px;color:#dc2626;margin-bottom:4px;">Didn't request this?</div>
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#dc2626;line-height:1.5;">Your account is safe and your password won't change.</div>
-      </div>
-      <p style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:14px;color:#1a1a1a;">Security tips</p>
-      <ul style="margin:0;padding:0;list-style:none;">
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Use a strong unique password</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Never share your reset link</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;">&bull;&nbsp; Link expires in 10 min</li>
-      </ul>
-    """
+    footer_lines = [
+        "You received this because a password reset was requested for this email address on Orieon.",
+        "Didn't request this? You can safely ignore this email. Your password stays unchanged unless this link is used.",
+        'Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
+    ]
 
     return await send_email(
         to,
         "Reset your Orieon password",
-        _base("Reset your password", left, right,
-              "If you didn't request this, you can safely ignore this email. Your password won't change."),
+        _simple_base("Reset your password", body, footer_lines),
     )
 
 
 async def send_waitlist_email(to: str, platform: str) -> bool:
     platform_label = "macOS" if platform == "macos" else "Linux"
 
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">Hey there,</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:30px;font-weight:400;color:#1a1a1a;line-height:1.2;">You're on the <em style="color:#f05a22;">{platform_label}</em> waitlist!</h1>
-      <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        Thanks for your interest in Orieon for <strong style="color:#1a1a1a;">{platform_label}</strong> — that genuinely means a lot. {platform_label} support is on our roadmap and your sign-up helps us prioritise it faster.
-      </p>
-      <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        The moment {platform_label} support goes live, you'll be the first to know — direct email with the download link, before anyone else.
-      </p>
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%"><tr>
-        <td align="center" style="background-color:#f05a22;border-radius:5px;">
-          <a href="{SITE_URL}/downloads" style="display:inline-block;padding:14px 40px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:bold;color:#ffffff;text-decoration:none;letter-spacing:0.06em;"><span style="color:#ffffff;text-decoration:none;">View Downloads &rarr;</span></a>
-        </td>
-      </tr></table>
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">Hey there,</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">You're on the <span style="color:#FF4D00;">{platform_label}</span> waitlist</h1>
+        <p style="margin:0 0 14px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Thanks for your interest in Orieon for {platform_label}, that genuinely means a lot. {platform_label} support is on our roadmap and your sign up helps us prioritize it faster.</p>
+        <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">The moment {platform_label} support goes live, you'll be the first to know, direct email with the download link, before anyone else.</p>
+
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+          <td style="background-color:#FF4D00;border-radius:6px;">
+            <a href="{SITE_URL}/downloads" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">View Downloads</a>
+          </td>
+        </tr></table>
+
+        <div style="height:28px;line-height:28px;font-size:0;">&nbsp;</div>
+
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;">While you wait, if you have access to a Windows machine, Orieon is fully available right now, free during beta with all AI features included.</p>
     """
 
-    right = f"""
-      <p style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:14px;color:#1a1a1a;">While you wait</p>
-      <div style="background:#fff9f7;border:1px solid #fdd5c0;border-radius:5px;padding:14px 16px;margin-bottom:16px;">
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#555555;line-height:1.6;">
-          If you have access to a <strong style="color:#1a1a1a;">Windows machine</strong>, Orieon is fully available right now — free during beta with all AI features included.
-        </div>
-      </div>
-      <ul style="margin:0;padding:0;list-style:none;">
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Real-time transcription</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; 99 languages via Whisper AI</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Fully offline &amp; private</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;">&bull;&nbsp; GPU accelerated (CUDA)</li>
-      </ul>
-    """
+    footer_lines = [
+        f"You received this because you signed up for the Orieon {platform_label} waitlist at orieon.in.",
+        'Questions? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
+    ]
 
     return await send_email(
         to,
         f"You're on the Orieon {platform_label} waitlist",
-        _base(f"Orieon for {platform_label} — waitlist confirmed", left, right,
-              f"You received this because you signed up for the Orieon {platform_label} waitlist at orieon.in."),
+        _simple_base(f"Orieon for {platform_label}, waitlist confirmed", body, footer_lines,
+                      [("Privacy", "/privacy"), ("Help", "/help")]),
     )
 
 
@@ -166,22 +127,22 @@ async def send_contact_email(sender_name: str, sender_email: str, message: str) 
     gmail_user = settings.GMAIL_USER
     gmail_app_password = settings.GMAIL_APP_PASSWORD
 
-    left = f"""
-      <p style="margin:0 0 16px;font-size:14px;color:#555;">A message was sent via the Orieon contact form.</p>
-      <div style="border:1px solid #e8e8e8;border-radius:10px;overflow:hidden;margin-bottom:20px;">
-        <div style="background:#fafafa;padding:10px 16px;font-size:10px;font-weight:700;color:#bbb;text-transform:uppercase;letter-spacing:.08em;border-bottom:1px solid #f2f2f2;">From</div>
-        <div style="padding:14px 16px;border-bottom:1px solid #f2f2f2;">
-          <div style="font-size:14px;font-weight:700;color:#111;">{sender_name}</div>
-          <div style="font-size:13px;color:#FF4D00;margin-top:3px;">{sender_email}</div>
-        </div>
-        <div style="background:#fafafa;padding:10px 16px;font-size:10px;font-weight:700;color:#bbb;text-transform:uppercase;letter-spacing:.08em;border-bottom:1px solid #f2f2f2;">Message</div>
-        <div style="padding:16px;font-size:14px;color:#555;line-height:1.75;white-space:pre-wrap;">{message}</div>
-      </div>
-      <p style="margin:0;font-size:12px;color:#aaa;">Reply to this email to respond directly to {sender_name}.</p>
+    body = f"""
+        <h1 class="title" style="margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:24px;font-weight:600;line-height:1.2;color:#1a1a1a;">New contact message</h1>
+
+        <p style="margin:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.1em;">From</p>
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#1a1a1a;">{sender_name}</p>
+        <p style="margin:2px 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;"><a href="mailto:{sender_email}" style="color:#FF4D00;text-decoration:underline;">{sender_email}</a></p>
+
+        <p style="margin:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.1em;">Message</p>
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#444444;line-height:1.7;white-space:pre-wrap;">{message}</p>
     """
 
-    html = _base("New contact message", left, "",
-                 f"Reply-To: {sender_name} &lt;{sender_email}&gt;")
+    footer_lines = [
+        "Reply to this email to respond directly to the sender. This message was submitted through the contact form at orieon.in.",
+    ]
+
+    html = _simple_base("New contact message", body, footer_lines)
 
     try:
         msg = MIMEMultipart("alternative")
@@ -219,88 +180,41 @@ async def send_new_device_email(
     first = name.split()[0] if name else ""
     greeting = f"Hi {first}," if first else "Hi,"
     location = f"{geo_city}, {geo_country}".strip(", ") or "Unknown"
-    ram_gb = f"{round(ram_mb / 1024, 1)} GB" if ram_mb else "Unknown"
     device_label = device_name or "New Device"
     login_time = datetime.now(timezone.utc).strftime("%d %b %Y, %I:%M %p UTC")
     account_url = f"{SITE_URL}/api/auth/account?email={quote(to)}"
 
-    dots = "".join(
-        f'<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{"#FF4D00" if i < devices_used else "#e0e0e0"};margin-right:3px;"></span>'
-        for i in range(devices_limit)
-    )
+    body = f"""
+        <p style="margin:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1a1a1a;">{greeting}</p>
+        <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#444444;line-height:1.7;">Your account was just signed in from a new device we haven't seen before. If this was you, no action is needed. If you don't recognize this, change your password immediately.</p>
 
-    devices_list_html = ""
-    if all_devices:
-        rows_html = ""
-        for i, d in enumerate(all_devices):
-            dname = d.get("name") or "Unnamed device"
-            is_new = d.get("is_new", False)
-            badge = ' <span style="display:inline-block;padding:2px 6px;background:#dcfce7;color:#16a34a;font-size:9px;font-weight:700;border-radius:8px;">NEW</span>' if is_new else ""
-            specs = " &middot; ".join(filter(None, [d.get("cpu",""), d.get("gpu",""),
-                       f"{round(d.get('ram_mb',0)/1024,1)} GB" if d.get("ram_mb") else ""]))
-            bg = "#fff8f5" if is_new else "#fff"
-            border = "" if i == len(all_devices) - 1 else "border-bottom:1px solid #f2f2f2;"
-            rows_html += f"""
-              <tr style="background:{bg};">
-                <td style="padding:9px 14px;{border}">
-                  <div style="font-family:Georgia,'Times New Roman',Times,serif;font-size:12px;color:#1a1a1a;">{dname}{badge}</div>
-                  <div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#aaaaaa;margin-top:2px;">{specs}</div>
-                </td>
-                <td style="padding:9px 14px;text-align:right;vertical-align:top;{border}">
-                  <div style="font-family:'Courier New',Courier,monospace;font-size:11px;color:#aaaaaa;">{d.get("last_ip","")}</div>
-                  <div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;margin-top:2px;">{d.get("last_seen","")}</div>
-                </td>
-              </tr>"""
-        devices_list_html = f"""
-          <div style="border:1px solid #eeeeee;border-radius:6px;overflow:hidden;">
-            <div style="background:#fafafa;padding:9px 14px;font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#bbbbbb;text-transform:uppercase;letter-spacing:0.10em;border-bottom:1px solid #f2f2f2;">All Registered Devices</div>
-            <table style="width:100%;border-collapse:collapse;">{rows_html}</table>
-          </div>"""
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+          <td style="background-color:#FF4D00;border-radius:6px;">
+            <a href="{account_url}" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Review Account Activity</a>
+          </td>
+        </tr></table>
 
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">{greeting}</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:26px;font-weight:400;color:#1a1a1a;line-height:1.2;">New device <em style="color:#f05a22;">signed in</em></h1>
-      <p style="margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        A new device just signed into your Orieon account. If this wasn't you, secure your account immediately.
-      </p>
-      <div style="border:1px solid #eeeeee;border-radius:6px;overflow:hidden;">
-        <div style="background:#fff9f7;padding:12px 16px;border-bottom:1px solid #fdd5c0;">
-          <div style="font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#f05a22;text-transform:uppercase;letter-spacing:0.14em;margin-bottom:4px;">Current Login</div>
-          <div style="font-family:Georgia,'Times New Roman',Times,serif;font-size:16px;color:#1a1a1a;">{device_label}</div>
-        </div>
-        <table style="width:100%;border-collapse:collapse;">
-          <tr><td style="padding:8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;border-bottom:1px solid #f5f5f5;width:42%;">Login time</td><td style="padding:8px 16px;font-family:'Courier New',Courier,monospace;font-size:12px;color:#333333;text-align:right;border-bottom:1px solid #f5f5f5;">{login_time}</td></tr>
-          <tr><td style="padding:8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;border-bottom:1px solid #f5f5f5;">Location</td><td style="padding:8px 16px;font-family:'Courier New',Courier,monospace;font-size:12px;color:#333333;text-align:right;border-bottom:1px solid #f5f5f5;">{location}</td></tr>
-          <tr><td style="padding:8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;border-bottom:1px solid #f5f5f5;">IP Address</td><td style="padding:8px 16px;font-family:'Courier New',Courier,monospace;font-size:12px;color:#333333;text-align:right;border-bottom:1px solid #f5f5f5;">{ip}</td></tr>
-          <tr><td style="padding:8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;border-bottom:1px solid #f5f5f5;">CPU</td><td style="padding:8px 16px;font-family:'Courier New',Courier,monospace;font-size:12px;color:#333333;text-align:right;border-bottom:1px solid #f5f5f5;">{cpu}</td></tr>
-          <tr><td style="padding:8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;border-bottom:1px solid #f5f5f5;">GPU</td><td style="padding:8px 16px;font-family:'Courier New',Courier,monospace;font-size:12px;color:#333333;text-align:right;border-bottom:1px solid #f5f5f5;">{gpu}</td></tr>
-          <tr><td style="padding:8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#aaaaaa;">RAM</td><td style="padding:8px 16px;font-family:'Courier New',Courier,monospace;font-size:12px;color:#333333;text-align:right;">{ram_gb}</td></tr>
-        </table>
-      </div>
+        <div style="height:32px;line-height:32px;font-size:0;">&nbsp;</div>
+
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Device:</strong> {device_label}</p>
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Location:</strong> {location}</p>
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Time:</strong> {login_time}</p>
+        <p style="margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Device slots:</strong> {devices_used} of {devices_limit} used</p>
+
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;line-height:1.7;">To protect your privacy, we don't store your exact location, only the nearest city, based on your device's network address at sign in.</p>
     """
 
-    right = f"""
-      <div style="background:#fff0f0;border:1px solid #fca5a5;border-radius:6px;padding:14px 16px;margin-bottom:16px;">
-        <div style="font-family:Georgia,'Times New Roman',Times,serif;font-size:13px;font-weight:400;color:#dc2626;margin-bottom:4px;"><em>Wasn't you?</em></div>
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#dc2626;line-height:1.6;">Change your password immediately to block access from this device.</div>
-      </div>
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%"><tr>
-        <td align="center" style="background-color:#f05a22;border-radius:5px;">
-          <a href="{account_url}" style="display:inline-block;padding:13px 28px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:5px;"><span style="color:#ffffff;text-decoration:none;">Secure My Account</span></a>
-        </td>
-      </tr></table>
-      <div style="margin-top:20px;">
-        <div style="font-family:'Courier New',Courier,monospace;font-size:10px;color:#bbbbbb;text-transform:uppercase;letter-spacing:0.12em;margin-bottom:6px;">Device slots &nbsp;<strong style="color:#f05a22;">{devices_used} / {devices_limit}</strong></div>
-        <div style="margin-bottom:16px;">{dots}</div>
-        {devices_list_html}
-      </div>
-    """
+    footer_lines = [
+        "You're receiving this because a new device signed in to your Orieon account. We send this automatically every time an unrecognized device is used.",
+        "This was you? No action needed, this device is now remembered. Wasn't you? Change your password immediately and review your active devices from your account dashboard.",
+        'Questions about account security? Email us at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
+    ]
 
     return await send_email(
         to,
         f"New device signed in: {device_label}",
-        _base("New device login detected", left, right,
-              f"Sent because a new device accessed your Orieon account on {login_time}."),
+        _simple_base("New device login detected", body, footer_lines,
+                      [("Privacy", "/privacy"), ("Terms", "/terms"), ("Help", "/help")]),
     )
 
 
@@ -308,65 +222,25 @@ async def send_free_trial_code_email(to: str, code: str, name: str = "", trial_m
     greeting = _greeting(name)
     months_s = f"{trial_months} month{'s' if trial_months != 1 else ''}"
 
-    features = [
-        ("Auto Transcription",    "99 languages via Whisper AI"),
-        ("Translation",           "21 languages, fully offline"),
-        ("Orin AI Search",        "Ask anything, get timestamps"),
-        ("Smart Summarization",   "Key points &amp; timestamps"),
-        ("GPU Accelerated",       "CUDA &middot; 5&ndash;10&times; faster"),
-        ("Offline &amp; Private", "Nothing leaves your machine"),
-        ("Smart Video Player",    "Playlist, favourites, resume"),
-        ("Playlist &amp; Library","Drag-to-reorder, folder import"),
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">{greeting}</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Your <span style="color:#FF4D00;">{months_s}</span> free trial code</h1>
+        <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Enter this code in the app to activate your free Pro trial. No card required.</p>
+
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.14em;">Your activation code</p>
+        <p class="code" style="margin:0 0 10px;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:700;letter-spacing:10px;color:#1a1a1a;">{code}</p>
+    """
+
+    footer_lines = [
+        "You received this because you requested a free trial code for Orieon.",
+        'Need help? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
     ]
-
-    feat_rows = ""
-    for i in range(0, len(features), 2):
-        a_t, a_d = features[i]
-        b_t, b_d = features[i+1] if i+1 < len(features) else ("", "")
-        b_cell = f'<td class="feat-grid-cell" style="width:50%;padding:3px;vertical-align:top;"><div style="background:#fff9f7;border:1px solid #fdd5c0;border-radius:6px;padding:9px 11px;"><div style="font-family:Georgia,\'Times New Roman\',Times,serif;font-size:11px;color:#1a1a1a;">{b_t}</div><div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#aaaaaa;margin-top:2px;line-height:1.4;">{b_d}</div></div></td>' if b_t else '<td style="width:50%;padding:3px;"></td>'
-        feat_rows += f'<tr><td class="feat-grid-cell" style="width:50%;padding:3px;vertical-align:top;"><div style="background:#fff9f7;border:1px solid #fdd5c0;border-radius:6px;padding:9px 11px;"><div style="font-family:Georgia,\'Times New Roman\',Times,serif;font-size:11px;color:#1a1a1a;">{a_t}</div><div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#aaaaaa;margin-top:2px;line-height:1.4;">{a_d}</div></div></td>{b_cell}</tr>'
-
-    feat_grid = f'<table role="presentation" class="feat-grid" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:22px;">{feat_rows}</table>'
-
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">{greeting}</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:28px;font-weight:400;color:#1a1a1a;line-height:1.2;">
-        Your {trial_months}-month Orieon Pro<br>
-        <em style="color:#f05a22;">free trial</em> is ready!
-      </h1>
-      <p style="margin:0 0 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        You now have full access to all Pro features — completely free for <strong style="color:#f05a22;">{months_s}</strong>.
-      </p>
-      <div style="background:#fff9f7;border:1.5px solid #fdd5c0;border-radius:6px;margin-bottom:14px;padding:18px 20px 14px;">
-        <div style="font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#f05a22;text-transform:uppercase;letter-spacing:0.16em;margin-bottom:12px;text-align:center;">Your Activation Code</div>
-        <div style="font-family:'Courier New',Courier,monospace;font-size:15px;font-weight:700;letter-spacing:2.5px;color:#f05a22;text-align:center;word-break:break-all;line-height:1.7;">{code}</div>
-      </div>
-      <ul style="margin:0;padding:0;list-style:none;">
-        <li style="padding:2px 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">&bull;&nbsp; One-time use</li>
-        <li style="padding:2px 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">&bull;&nbsp; Tied to your account</li>
-        <li style="padding:2px 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;">&bull;&nbsp; Open the Orieon app to enter it</li>
-      </ul>
-    """
-
-    right = f"""
-      <p style="margin:0 0 14px;font-family:Georgia,'Times New Roman',Times,serif;font-size:13px;font-weight:400;color:#1a1a1a;">
-        What you get with <em style="color:#f05a22;">Orieon Pro</em>
-      </p>
-      {feat_grid}
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%"><tr>
-        <td align="center" style="background-color:#f05a22;border-radius:5px;">
-          <a href="{SITE_URL}/downloads" style="display:inline-block;padding:13px 28px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:5px;"><span style="color:#ffffff;text-decoration:none;">Download Orieon</span></a>
-        </td>
-      </tr></table>
-      <p style="margin:12px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#bbbbbb;text-align:center;line-height:1.5;">
-        Enter the code in the Orieon app when prompted<br>to start your Pro experience.
-      </p>
-    """
 
     return await send_email(
         to,
-        f"Your {trial_months}-Month Orieon Pro Free Trial is Ready!",
-        _base("Your Orieon Pro free trial is ready", left, right),
+        f"Your {trial_months}-Month Orieon Pro Free Trial is Ready",
+        _simple_base("Your Orieon Pro free trial is ready", body, footer_lines,
+                      [("Privacy", "/privacy"), ("Help", "/help")]),
     )
 
 
@@ -379,44 +253,36 @@ async def send_welcome_trial_email(to: str, name: str, trial_months: int, expire
     except Exception:
         exp_fmt = expires_at[:10]
 
-    left = f"""
-      <p style="margin:0 0 6px;font-family:'Courier New',Courier,monospace;font-size:11px;color:#f05a22;letter-spacing:0.18em;text-transform:uppercase;">{greeting}</p>
-      <h1 class="h1" style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:30px;font-weight:400;color:#1a1a1a;line-height:1.2;">Welcome to <em style="color:#f05a22;">Orieon!</em></h1>
-      <p style="margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;line-height:1.7;">
-        Your email is verified and your account is all set. You're now on a free trial with full Pro access.
-      </p>
-      <div style="background:#fff9f7;border:1.5px solid #fdd5c0;border-radius:6px;padding:18px 20px;margin-bottom:20px;">
-        <div style="font-family:'Courier New',Courier,monospace;font-size:10px;font-weight:700;color:#f05a22;text-transform:uppercase;letter-spacing:0.14em;margin-bottom:10px;">Free Trial Active</div>
-        <div style="font-family:Georgia,'Times New Roman',Times,serif;font-size:24px;color:#1a1a1a;">{trial_months} month{'s' if trial_months != 1 else ''} <em style="color:#f05a22;">free</em></div>
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;margin-top:4px;">Valid until <strong style="color:#555555;">{exp_fmt}</strong></div>
-      </div>
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%"><tr>
-        <td align="center" style="background-color:#f05a22;border-radius:5px;">
-          <a href="{SITE_URL}/downloads" style="display:inline-block;padding:14px 40px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:bold;color:#ffffff;text-decoration:none;letter-spacing:0.06em;"><span style="color:#ffffff;text-decoration:none;">Download Orieon &rarr;</span></a>
-        </td>
-      </tr></table>
+    months_s = f"{trial_months} month{'s' if trial_months != 1 else ''}"
+
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">{greeting}</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Welcome to <span style="color:#FF4D00;">Orieon</span></h1>
+        <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Your email is verified and your account is all set. You're now on a free trial with full Pro access.</p>
+
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Trial:</strong> {months_s} free</p>
+        <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Valid until:</strong> {exp_fmt}</p>
+
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+          <td style="background-color:#FF4D00;border-radius:6px;">
+            <a href="{SITE_URL}/downloads" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Download Orieon</a>
+          </td>
+        </tr></table>
+
+        <div style="height:24px;line-height:24px;font-size:0;">&nbsp;</div>
+        <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;line-height:1.7;">After your trial, subscribe to keep Pro access. No action needed right now.</p>
     """
 
-    right = """
-      <p style="margin:0 0 12px;font-family:Georgia,'Times New Roman',Times,serif;font-size:14px;color:#1a1a1a;">What's included</p>
-      <ul style="margin:0;padding:0;list-style:none;">
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Auto Transcription (99 languages)</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Translation (21 languages, offline)</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Orin AI Search</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; Smart Summarization</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;border-bottom:1px solid #f2f2f2;">&bull;&nbsp; GPU Accelerated (CUDA)</li>
-        <li style="padding:7px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;">&bull;&nbsp; Fully offline &amp; private</li>
-      </ul>
-      <div style="margin-top:18px;background:#fff9f7;border:1px solid #fdd5c0;border-radius:5px;padding:12px 14px;">
-        <div style="font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#888888;line-height:1.6;">After your trial, subscribe to keep Pro access. No action needed right now.</div>
-      </div>
-    """
+    footer_lines = [
+        "You received this because you created and verified an Orieon account. Check your spam folder if you don't see future emails from us.",
+        'Questions? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
+    ]
 
     return await send_email(
         to,
-        "Welcome to Orieon — your free trial is active",
-        _base("Welcome to Orieon", left, right,
-              "You received this because you created an Orieon account. Check spam if you don't see future emails."),
+        "Welcome to Orieon, your free trial is active",
+        _simple_base("Welcome to Orieon", body, footer_lines,
+                      [("Privacy", "/privacy"), ("Terms", "/terms"), ("Help", "/help")]),
     )
 
 
@@ -436,7 +302,7 @@ async def send_license_key_email(
     from datetime import datetime, timezone
     import hashlib
 
-    first = name.split()[0] if name else ""
+    greeting = _greeting(name)
     tier_display = tier.replace("_", " ").title()
     plan_display = plan_name or f"Orieon {tier_display}"
 
@@ -458,215 +324,36 @@ async def send_license_key_email(
     txn_display = payment_id or "N/A"
     amount_display = amount or "N/A"
 
-    method_row = f"""
-              <tr>
-                <td style="padding:13px 0;border-bottom:1px solid #f2f2f2;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.08em;">Payment</td>
-                <td style="padding:13px 0;border-bottom:1px solid #f2f2f2;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#333333;text-align:right;">{payment_method}</td>
-              </tr>""" if payment_method else ""
+    method_row = f'<p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Payment method:</strong> {payment_method}</p>' if payment_method else ""
+    country_row = f'<p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Country:</strong> {buyer_country}</p>' if buyer_country else ""
 
-    country_row = f"""
-              <tr>
-                <td style="padding:13px 0;border-bottom:1px solid #f2f2f2;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#aaaaaa;text-transform:uppercase;letter-spacing:0.08em;">Country</td>
-                <td style="padding:13px 0;border-bottom:1px solid #f2f2f2;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#333333;text-align:right;">{buyer_country}</td>
-              </tr>""" if buyer_country else ""
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">{greeting}</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Your <span style="color:#FF4D00;">{plan_display}</span> receipt</h1>
+        <p style="margin:0 0 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">Thanks for subscribing. Your license is active and ready to use.</p>
 
-    html = f"""<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<html xmlns="http://www.w3.org/1999/xhtml">
-<head>
-  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Invoice {invoice_no}: {plan_display}</title>
-  <style type="text/css">
-    body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
-    table, td {{ mso-table-lspace: 0pt; mso-table-rspace: 0pt; }}
-    img {{ -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }}
-    body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; background-color: #f2f2f2; }}
-    @media only screen and (max-width: 600px) {{
-      .email-container {{ width: 100% !important; max-width: 100% !important; }}
-      .mob-pad {{ padding: 20px 16px !important; }}
-      .mob-hero {{ padding: 24px 16px 0 !important; }}
-      .mob-badge {{ padding: 16px 16px 0 !important; }}
-      .mob-invoice {{ padding: 16px !important; }}
-      .mob-cta {{ padding: 0 16px 28px !important; }}
-      .mob-footer {{ padding: 16px !important; }}
-      .h1 {{ font-size: 24px !important; line-height: 1.3 !important; }}
-      .amount {{ font-size: 20px !important; }}
-      .txn-id {{ font-size: 9px !important; word-break: break-all !important; }}
-      .mob-code {{ font-size: 26px !important; letter-spacing: 5px !important; }}
-      .mob-btn {{ width: 100% !important; text-align: center !important; box-sizing: border-box !important; }}
-    }}
-  </style>
-</head>
-<body style="margin:0; padding:0; background-color:#f2f2f2;">
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Invoice:</strong> {invoice_no}</p>
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Date:</strong> {invoice_date}</p>
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Amount:</strong> {amount_display}</p>
+        {method_row}
+        {country_row}
+        <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Transaction ID:</strong> {txn_display}</p>
+        <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;"><strong>Valid until:</strong> {exp_fmt}</p>
 
-<table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#f2f2f2;">
-  <tr>
-    <td align="center" style="padding:40px 16px;">
-
-      <table role="presentation" class="email-container" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:600px; background-color:#ffffff; border-radius:6px; border:1px solid #e4e4e4;">
-
-        <!-- TOP STRIPE -->
-        <tr>
-          <td style="height:4px; background-color:#f05a22; border-radius:6px 6px 0 0; font-size:0; line-height:0;">&nbsp;</td>
-        </tr>
-
-        <!-- HEADER -->
-        <tr>
-          <td class="mob-pad" align="center" style="padding:36px 48px 28px; border-bottom:1px solid #eeeeee;">
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center">
-              <tr>
-                <td align="center" style="background-color:#000000;padding:5px;border-radius:30px;">
-                  <img src="https://orieon.in/logo.png" alt="Orieon" width="52" height="52" style="display:block;border:0;outline:none;text-decoration:none;border-radius:25px;" />
-                </td>
-              </tr>
-            </table>
-            <p style="margin:12px 0 2px; font-family:Georgia,'Times New Roman',Times,serif; font-size:20px; color:#1a1a1a;">Orieon</p>
-            <p style="margin:0; font-family:'Courier New',Courier,monospace; font-size:10px; color:#aaaaaa; letter-spacing:0.16em; text-transform:uppercase;">Offline AI Video Player</p>
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+          <td style="background-color:#FF4D00;border-radius:6px;">
+            <a href="{SITE_URL}" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">View Account</a>
           </td>
-        </tr>
+        </tr></table>
+    """
 
-        <!-- HERO -->
-        <tr>
-          <td class="mob-hero" style="padding:40px 48px 0;">
-            <p style="margin:0 0 6px; font-family:'Courier New',Courier,monospace; font-size:11px; color:#f05a22; letter-spacing:0.18em; text-transform:uppercase;">Hi {first},</p>
-            <h1 class="h1" style="margin:0 0 12px; font-family:Georgia,'Times New Roman',Times,serif; font-size:34px; font-weight:400; color:#1a1a1a; line-height:1.2;">Payment <em style="color:#f05a22;">successful!</em></h1>
-            <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:#777777; line-height:1.7;">Your Orieon subscription is now active.<br/>Find your invoice details below.</p>
-          </td>
-        </tr>
+    footer_lines = [
+        "This is your receipt for a purchase made on Orieon. Keep this email for your records.",
+        'Billing questions? Reach us anytime at <a href="mailto:hello@orieon.in" style="color:#888888;text-decoration:underline;">hello@orieon.in</a>.',
+    ]
 
-        <!-- STATUS BADGE -->
-        <tr>
-          <td class="mob-badge" style="padding:24px 48px 0;">
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
-              <tr>
-                <td style="background-color:#f0faf3; border:1px solid #b6dfc2; border-radius:5px; padding:12px 18px;">
-                  <p style="margin:0 0 2px; font-family:Arial,Helvetica,sans-serif; font-size:12px; font-weight:bold; color:#2d8a4e;">&#10003; &nbsp;Subscription Active</p>
-                  <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:12px; color:#4caa6a;">You now have full Pro access until <strong>{exp_fmt}</strong></p>
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>
-
-        <!-- INVOICE -->
-        <tr>
-          <td class="mob-invoice" style="padding:32px 48px;">
-
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
-              <tr>
-                <td style="padding-bottom:2px;">
-                  <span style="font-family:'Courier New',Courier,monospace; font-size:10px; color:#aaaaaa; letter-spacing:0.16em; text-transform:uppercase;">Tax Invoice</span>
-                </td>
-                <td align="right" style="padding-bottom:2px;">
-                  <span style="font-family:'Courier New',Courier,monospace; font-size:10px; color:#2d8a4e; background-color:#f0faf3; border:1px solid #b6dfc2; padding:3px 10px; border-radius:3px;">&#10003; PAID</span>
-                </td>
-              </tr>
-              <tr>
-                <td colspan="2" style="padding-bottom:20px;">
-                  <span style="font-family:'Courier New',Courier,monospace; font-size:14px; color:#333333;">{invoice_no}</span>
-                </td>
-              </tr>
-            </table>
-
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
-              <tr><td style="height:1px; background-color:#eeeeee; font-size:0;">&nbsp;</td></tr>
-            </table>
-
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
-              <tr>
-                <td style="padding:14px 0; border-bottom:1px solid #f2f2f2;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#aaaaaa; text-transform:uppercase; letter-spacing:0.08em;">Plan</span>
-                </td>
-                <td align="right" style="padding:14px 0; border-bottom:1px solid #f2f2f2;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:13px; color:#333333;">{plan_display}</span>
-                </td>
-              </tr>
-              <tr>
-                <td style="padding:18px 12px; border-bottom:1px solid #eeeeee; background-color:#fff9f7;">
-                  <span style="font-family:Georgia,'Times New Roman',Times,serif; font-size:14px; color:#1a1a1a;">Total Paid</span>
-                </td>
-                <td align="right" style="padding:18px 12px; border-bottom:1px solid #eeeeee; background-color:#fff9f7;">
-                  <span class="amount" style="font-family:Georgia,'Times New Roman',Times,serif; font-size:28px; color:#f05a22;">{amount_display}</span>
-                </td>
-              </tr>
-              <tr>
-                <td style="padding:13px 0; border-bottom:1px solid #f2f2f2;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#aaaaaa; text-transform:uppercase; letter-spacing:0.08em;">Invoice Date</span>
-                </td>
-                <td align="right" style="padding:13px 0; border-bottom:1px solid #f2f2f2;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:13px; color:#333333;">{invoice_date}</span>
-                </td>
-              </tr>
-              <tr>
-                <td style="padding:13px 0; border-bottom:1px solid #f2f2f2;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#aaaaaa; text-transform:uppercase; letter-spacing:0.08em;">Valid Until</span>
-                </td>
-                <td align="right" style="padding:13px 0; border-bottom:1px solid #f2f2f2;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:13px; color:#333333;">{exp_fmt}</span>
-                </td>
-              </tr>
-              {method_row}
-              {country_row}
-              <tr>
-                <td style="padding:13px 0 0; vertical-align:top;">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#aaaaaa; text-transform:uppercase; letter-spacing:0.08em;">Transaction ID</span>
-                </td>
-                <td class="txn-id" align="right" style="padding:13px 0 0; word-break:break-all;">
-                  <span style="font-family:'Courier New',Courier,monospace; font-size:11px; color:#bbbbbb;">{txn_display}</span>
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>
-
-        <!-- CTA -->
-        <tr>
-          <td class="mob-cta" align="center" style="padding:0 48px 44px;">
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0">
-              <tr>
-                <td align="center" style="background-color:#f05a22; border-radius:5px;">
-                  <a href="{SITE_URL}" target="_blank" style="display:inline-block; padding:14px 40px; font-family:Arial,Helvetica,sans-serif; font-size:13px; font-weight:bold; color:#ffffff; text-decoration:none; letter-spacing:0.06em;">Open Orieon &rarr;</a>
-                </td>
-              </tr>
-            </table>
-            <p style="margin:14px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#cccccc; line-height:1.6;">
-              Computer-generated invoice &nbsp;&middot;&nbsp; No GST applicable &nbsp;&middot;&nbsp; Personal software subscription
-            </p>
-          </td>
-        </tr>
-
-        <!-- FOOTER -->
-        <tr>
-          <td class="mob-footer" style="padding:24px 48px; background-color:#fafafa; border-top:1px solid #eeeeee; border-radius:0 0 6px 6px;">
-            <p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#aaaaaa; line-height:1.7;">
-              Keep this invoice for your records. For billing support, email <a href="mailto:hello@orieon.in" style="color:#f05a22; text-decoration:none;">hello@orieon.in</a>
-            </p>
-            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
-              <tr>
-                <td>
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#cccccc;">
-                    <a href="{SITE_URL}" style="color:#cccccc; text-decoration:none;">orieon.in</a> &nbsp;&middot;&nbsp;
-                    <a href="{SITE_URL}/privacy" style="color:#cccccc; text-decoration:none;">Privacy Policy</a> &nbsp;&middot;&nbsp;
-                    <a href="{SITE_URL}/terms" style="color:#cccccc; text-decoration:none;">Terms</a> &nbsp;&middot;&nbsp;
-                    <a href="{SITE_URL}/help" style="color:#cccccc; text-decoration:none;">Help Center</a>
-                  </span>
-                </td>
-                <td align="right">
-                  <span style="font-family:Arial,Helvetica,sans-serif; font-size:11px; color:#dddddd;">&copy; 2026 Orieon</span>
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>
-
-      </table>
-
-    </td>
-  </tr>
-</table>
-
-</body>
-</html>"""
+    html = _simple_base(f"Invoice {invoice_no}: {plan_display}", body, footer_lines,
+                         [("Privacy", "/privacy"), ("Refund Policy", "/refund"), ("Help", "/help")])
 
     return await send_email(
         to,
