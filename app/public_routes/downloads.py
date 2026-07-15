@@ -18,6 +18,15 @@ INSTALLER_KEYS = {
 }
 PRESIGNED_URL_TTL_SECONDS = 6 * 60 * 60  # 6 hours — frontend must re-request after this
 
+# Model keys match model_config.json's whisper_models/other_models keys, for
+# the two model files hosted on our own R2 bucket (embeddings come from HF directly).
+MODEL_KEYS = {
+    "whisper_small": "models/orieon-core-a.dat",
+    "whisper_large-v3-q5_0": "models/orieon-core-b.dat",
+    "llm": "models/orieon-q25-1.5b-q4km.dat",
+}
+MODEL_URL_TTL_SECONDS = 24 * 60 * 60  # 24 hours — these are large (400MB-1.1GB), give slow connections room
+
 
 async def _increment_download_count():
     async with async_session() as db:
@@ -72,3 +81,22 @@ async def get_download_url(variant: str, request: Request, background_tasks: Bac
         ExpiresIn=PRESIGNED_URL_TTL_SECONDS,
     )
     return {"url": signed_url, "expires_in": PRESIGNED_URL_TTL_SECONDS}
+
+
+@router.get("/api/models/download-urls")
+async def get_model_download_urls(request: Request):
+    """Returns fresh presigned R2 URLs for every self-hosted AI model, keyed to match
+    model_config.json's model keys. Called by the desktop app instead of using the
+    (now-removed) public cdn.orieon.in model links directly."""
+    require_rate_limit(f"model-urls:{_ip(request)}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
+
+    s3 = _r2_client()
+    urls = {
+        key: s3.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": app_settings.R2_BUCKET_NAME, "Key": object_key},
+            ExpiresIn=MODEL_URL_TTL_SECONDS,
+        )
+        for key, object_key in MODEL_KEYS.items()
+    }
+    return {"urls": urls, "expires_in": MODEL_URL_TTL_SECONDS}
