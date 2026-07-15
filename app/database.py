@@ -1,7 +1,6 @@
 import ssl as _ssl
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import DeclarativeBase
 
 from .config import settings
@@ -23,7 +22,15 @@ engine = create_async_engine(
         "prepared_statement_cache_size": 0,
         "command_timeout": 30,
     },
-    poolclass=NullPool,  # Cloud Run is serverless — Neon handles connection pooling
+    # Cloud Run runs with min-instances >= 1 (a warm instance), so an in-process pool
+    # lets requests reuse live connections instead of paying a fresh TLS handshake to
+    # Neon's pooler on every single request. Sized well under DB_WRITE_CONCURRENCY_LIMIT
+    # (40) and Neon's own connection ceiling. pool_pre_ping guards against connections
+    # Neon has silently closed after inactivity.
+    pool_size=10,
+    max_overflow=10,
+    pool_pre_ping=True,
+    pool_recycle=1800,
 )
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
