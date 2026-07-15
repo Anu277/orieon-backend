@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database import get_db
 from ...models import Device, IssueReport, License, Review, User
+from ...r2 import presign_stored_url
 
 logger = logging.getLogger("orieon.admin")
 
@@ -79,7 +80,7 @@ async def get_issues(
                 "admin_notes": i.admin_notes or "",
                 "logs": i.logs[:500] if i.logs else "",
                 "logs_full_length": len(i.logs) if i.logs else 0,
-                "image_url": i.image_url or None,
+                "image_url": presign_stored_url(i.image_url),
                 "created_at": i.created_at.isoformat() if i.created_at else None,
                 "ip_address": i.ip_address,
                 "resolved": i.resolved,
@@ -160,7 +161,7 @@ async def get_issue_logs(issue_id: str, db: AsyncSession = Depends(get_db)):
     issue = await db.get(IssueReport, issue_id)
     if not issue:
         raise HTTPException(404, "Issue not found")
-    return {"device_id": issue.device_id, "ticket_id": issue.ticket_id, "logs": issue.logs, "image_url": issue.image_url or None}
+    return {"device_id": issue.device_id, "ticket_id": issue.ticket_id, "logs": issue.logs, "image_url": presign_stored_url(issue.image_url)}
 
 
 @router.get("/tickets")

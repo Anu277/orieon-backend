@@ -132,3 +132,29 @@ def upload_base64_image(b64_data: str, folder: str = "issues") -> str | None:
     except Exception as e:
         logger.warning(f"Image upload failed: {e}")
         return None
+
+
+def presign_stored_url(stored_url: str | None, expires_in: int = 3600) -> str | None:
+    """
+    Convert a previously-stored R2 object URL (from upload_base64_image, saved as a
+    plain public URL) into a fresh short-lived presigned URL. Needed because the
+    bucket is private — the old public URL alone no longer grants access.
+    """
+    if not stored_url:
+        return None
+
+    base_url = settings.R2_PUBLIC_URL.rstrip("/")
+    if not stored_url.startswith(base_url + "/"):
+        # Not an R2-hosted URL (or public base changed) — return as-is rather than guessing.
+        return stored_url
+
+    key = stored_url[len(base_url) + 1:]
+    try:
+        return _client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": settings.R2_BUCKET_NAME, "Key": key},
+            ExpiresIn=expires_in,
+        )
+    except Exception as e:
+        logger.warning(f"Failed to presign stored URL for key {key!r}: {e}")
+        return None
