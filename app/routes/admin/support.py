@@ -10,13 +10,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database import get_db
 from ...models import Device, IssueReport, License, Review, User
-from ...r2 import presign_stored_url
+from ...r2 import presign_key, presign_stored_url
 
 logger = logging.getLogger("orieon.admin")
 
 router = APIRouter()
 
 DEVICE_REMOVAL_CATEGORIES = {'lost_device', 'switch_device', 'broken_device'}
+
+
+def _resolve_logs(logs: str | None) -> dict:
+    """
+    IssueReport.logs holds either raw log text (legacy submissions, stored inline
+    in the DB) or an R2 key (current submissions — validated server-side, then
+    uploaded to R2 by upload_log_text in POST /api/issues). R2 keys always start
+    with "issues/logs/"; raw log text never does (it starts with a timestamped
+    log line). Returns either the raw text or a presigned download URL for the
+    admin panel to fetch.
+    """
+    if not logs:
+        return {"logs_text": "", "logs_url": None, "logs_full_length": 0}
+    if logs.startswith("issues/logs/"):
+        return {"logs_text": None, "logs_url": presign_key(logs, expires_in=3600), "logs_full_length": None}
+    return {"logs_text": logs, "logs_url": None, "logs_full_length": len(logs)}
 
 
 # ── Reviews & Issues (admin view) ───────────────────────────────────────────
@@ -78,8 +94,10 @@ async def get_issues(
                 "description": i.description,
                 "context": i.context,
                 "admin_notes": i.admin_notes or "",
-                "logs": i.logs[:500] if i.logs else "",
-                "logs_full_length": len(i.logs) if i.logs else 0,
+                **{
+                    k: (v[:500] if k == "logs_text" and v else v)
+                    for k, v in _resolve_logs(i.logs).items()
+                },
                 "image_url": presign_stored_url(i.image_url),
                 "created_at": i.created_at.isoformat() if i.created_at else None,
                 "ip_address": i.ip_address,
@@ -161,7 +179,12 @@ async def get_issue_logs(issue_id: str, db: AsyncSession = Depends(get_db)):
     issue = await db.get(IssueReport, issue_id)
     if not issue:
         raise HTTPException(404, "Issue not found")
-    return {"device_id": issue.device_id, "ticket_id": issue.ticket_id, "logs": issue.logs, "image_url": presign_stored_url(issue.image_url)}
+    return {
+        "device_id": issue.device_id,
+        "ticket_id": issue.ticket_id,
+        **_resolve_logs(issue.logs),
+        "image_url": presign_stored_url(issue.image_url),
+    }
 
 
 @router.get("/tickets")

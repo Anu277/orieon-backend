@@ -48,6 +48,7 @@ class SignupRequest(BaseModel):
     email: EmailStr
     password: str
     name: str = Field(..., min_length=1, max_length=128)
+    avatar_url: str = Field(..., min_length=1, max_length=500)
     country: str = Field(default="", max_length=2)
     device_fingerprint: DeviceFingerprint = DeviceFingerprint()
     device_info: DeviceInfo = DeviceInfo()
@@ -115,6 +116,10 @@ class SkipDeviceNameRequest(BaseModel):
 
 class UpdateNameRequest(BaseModel):
     name: str
+
+
+class UpdateAvatarRequest(BaseModel):
+    avatar_url: str = Field(..., min_length=1, max_length=500)
 
 
 class UpdatePersonalityRequest(BaseModel):

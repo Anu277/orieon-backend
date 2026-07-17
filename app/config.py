@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     ADMIN_SESSION_MINUTES: int = 30
     ADMIN_ALERT_EMAIL: str = ""  # Email to notify on critical security alerts (leave empty to disable)
 
+    # Scheduled jobs (Cloud Scheduler → internal endpoints, no human session)
+    CRON_SECRET: str = "change-me-cron-secret"
+
     # Discord Webhook Alerts — one webhook per channel
     # Setup per channel: Edit Channel → Integrations → Webhooks → New Webhook → Copy URL
     DISCORD_WH_SIGNUPS:       str = ""  # #signups       — new user registrations
@@ -102,7 +105,7 @@ class Settings(BaseSettings):
 
     # ── CORS ─────────────────────────────────────────────────────────────
     # Comma-separated list of allowed origins
-    CORS_ORIGINS: str = "tauri://localhost,https://tauri.localhost,http://localhost:1420,http://localhost:5173,http://localhost:4173,http://localhost:3000,http://localhost:8100,https://orieon.in,https://www.orieon.in"
+    CORS_ORIGINS: str = "tauri://localhost,https://tauri.localhost,http://localhost:1420,http://localhost:5173,http://localhost:4173,http://localhost:3000,http://localhost:8100,https://orieon.in,https://www.orieon.in,https://user.orieon.in"
 
     # ── Auth / Password policy ───────────────────────────────────────────
     MIN_PASSWORD_LENGTH: int = 8
@@ -189,11 +192,13 @@ class Settings(BaseSettings):
         """Call on startup — refuse to start in prod with default secrets."""
         if self.DEPLOYMENT_ENV != "prod":
             return
-        INSECURE = ["change-me-in-production", "change-me-admin-key", "dev-session-secret-change-in-prod", "dev-admin-key-change-in-prod"]
+        INSECURE = ["change-me-in-production", "change-me-admin-key", "change-me-cron-secret", "dev-session-secret-change-in-prod", "dev-admin-key-change-in-prod"]
         if self.SESSION_SECRET in INSECURE:
             raise RuntimeError("FATAL: SESSION_SECRET has a default value. Set a secure random string in .env for production.")
         if self.ADMIN_API_KEY in INSECURE:
             raise RuntimeError("FATAL: ADMIN_API_KEY has a default value. Set a secure random string in .env for production.")
+        if self.CRON_SECRET in INSECURE:
+            raise RuntimeError("FATAL: CRON_SECRET has a default value. Set a secure random string in .env for production.")
         if len(self.SESSION_SECRET) < 32:
             raise RuntimeError("FATAL: SESSION_SECRET is too short. Use at least 32 characters.")
         if not self.REVIEW_HMAC_KEY:

@@ -14,6 +14,7 @@ from ...models import Device, License, Notification, User
 from .schemas import (
     LicenseStatusRequest,
     MarkWebNotifRequest,
+    UpdateAvatarRequest,
     UpdateNameRequest,
     UpdatePersonalityRequest,
 )
@@ -36,6 +37,7 @@ async def get_me(
     return {
         "name": current_user.name or "",
         "email": current_user.email,
+        "avatar_url": current_user.avatar_url,
         "member_since": current_user.created_at.isoformat() if current_user.created_at else "",
         "devices_used": devices_used,
         "devices_limit": max_devices,
@@ -55,6 +57,21 @@ async def update_name(
     current_user.name = name
     await db.commit()
     return {"ok": True, "name": current_user.name}
+
+
+@router.post("/update-avatar")
+async def update_avatar(
+    body: UpdateAvatarRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update the authenticated user's avatar. Must be one of the curated catalog URLs."""
+    from ...avatars import is_valid_avatar_url
+    if not is_valid_avatar_url(body.avatar_url):
+        raise HTTPException(422, "Invalid avatar selection.")
+    current_user.avatar_url = body.avatar_url
+    await db.commit()
+    return {"ok": True, "avatar_url": current_user.avatar_url}
 
 
 @router.post("/update-personality")
@@ -164,8 +181,16 @@ async def get_web_notifications(
     current_user: User = Depends(get_current_user),
 ):
     """Return notifications for the web dashboard (auth token based, no hardware ID needed)."""
-    from ...models import NotificationWebRead
+    from ...models import NotificationWebDismissed, NotificationWebRead
     now = datetime.now(timezone.utc)
+
+    dismissed_result = await db.execute(
+        select(NotificationWebDismissed.notification_id).where(
+            NotificationWebDismissed.user_id == current_user.id,
+        )
+    )
+    dismissed_ids = set(dismissed_result.scalars().all())
+
     q = select(Notification).where(
         (Notification.target == "all")
         | ((Notification.target == "specific_user") & (Notification.target_user_id == current_user.id))
@@ -173,7 +198,10 @@ async def get_web_notifications(
         (Notification.expires_at == None) | (Notification.expires_at > now)
     ).where(
         (Notification.send_after == None) | (Notification.send_after <= now)
-    ).order_by(Notification.created_at.desc()).limit(30)
+    )
+    if dismissed_ids:
+        q = q.where(Notification.id.notin_(dismissed_ids))
+    q = q.order_by(Notification.created_at.desc()).limit(30)
 
     result = await db.execute(q)
     notifs = result.scalars().all()
@@ -222,6 +250,69 @@ async def mark_web_notifications_read(
             db.add(NotificationWebRead(user_id=current_user.id, notification_id=uid))
     await db.commit()
     return {"ok": True}
+
+
+@router.post("/notifications/delete")
+async def delete_web_notifications(
+    body: MarkWebNotifRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Hide the given notifications from this user's feed. Does not affect
+    other recipients of a broadcast notification — see NotificationWebDismissed."""
+    from ...models import NotificationWebDismissed
+    import uuid as _uuid
+    for nid in body.notification_ids:
+        try:
+            uid = _uuid.UUID(nid)
+        except ValueError:
+            continue
+        existing = await db.execute(
+            select(NotificationWebDismissed).where(
+                NotificationWebDismissed.user_id == current_user.id,
+                NotificationWebDismissed.notification_id == uid,
+            )
+        )
+        if not existing.scalar_one_or_none():
+            db.add(NotificationWebDismissed(user_id=current_user.id, notification_id=uid))
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/notifications/delete-all")
+async def delete_all_web_notifications(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Hide every notification currently visible to this user."""
+    from ...models import NotificationWebDismissed
+    now = datetime.now(timezone.utc)
+
+    visible = await db.execute(
+        select(Notification.id).where(
+            (Notification.target == "all")
+            | ((Notification.target == "specific_user") & (Notification.target_user_id == current_user.id))
+        ).where(
+            (Notification.expires_at == None) | (Notification.expires_at > now)
+        ).where(
+            (Notification.send_after == None) | (Notification.send_after <= now)
+        )
+    )
+    ids = visible.scalars().all()
+
+    already_dismissed = await db.execute(
+        select(NotificationWebDismissed.notification_id).where(
+            NotificationWebDismissed.user_id == current_user.id,
+            NotificationWebDismissed.notification_id.in_(ids),
+        )
+    )
+    already_ids = set(already_dismissed.scalars().all())
+
+    for nid in ids:
+        if nid not in already_ids:
+            db.add(NotificationWebDismissed(user_id=current_user.id, notification_id=nid))
+    await db.commit()
+    return {"ok": True, "deleted": len(ids)}
 
 
 @router.get("/account")

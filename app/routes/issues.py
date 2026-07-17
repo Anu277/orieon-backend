@@ -45,8 +45,8 @@ class IssueRequest(BaseModel):
     category: str
     description: str
     context: str = ""
-    logs: str = ""
-    image: str = ""  # base64 encoded screenshot, optional
+    logs: str = ""    # raw log text — uploaded to R2 by the backend after validation
+    image: str = ""   # base64 encoded screenshot — uploaded to R2 by the backend after validation
     timestamp: str
     signature: str
 
@@ -111,18 +111,28 @@ async def submit_issue(
     if today_count >= settings.ISSUES_PER_DEVICE_PER_DAY_DB:
         raise HTTPException(429, "Too many reports today. Please try again tomorrow.")
 
-    # 5. Store the issue report (sanitize text)
+    # 5. Store the issue report (sanitize text). Log text and screenshot are both
+    # validated server-side (size + content) BEFORE being written to R2 — nothing
+    # unvalidated ever lands in the bucket. Both upload_log_text and
+    # upload_base64_image return an R2 object KEY, not a URL (bucket is private).
     import html
-    from ..r2 import upload_base64_image
-    image_url = upload_base64_image(body.image, folder="issues") if body.image else None
+    from ..r2 import upload_base64_image, upload_log_text
+
+    log_key = upload_log_text(body.logs) if body.logs.strip() else None
+    if body.logs.strip() and log_key is None:
+        raise HTTPException(400, "Could not process log file")
+
+    image_key = upload_base64_image(body.image, folder="issues") if body.image else None
+    if body.image and image_key is None:
+        raise HTTPException(400, "Uploaded file is not a valid image or is too large (max 5MB)")
 
     report = IssueReport(
         device_id=body.device_id.strip(),
         category=body.category.strip().lower(),
         description=html.escape(body.description.strip()),
         context=html.escape(body.context.strip()) if body.context else "",
-        logs=body.logs[:100000],
-        image_url=image_url,
+        logs=log_key or "",
+        image_url=image_key,
         client_timestamp=client_time,
         ip_address=request.client.host if request.client else "",
     )

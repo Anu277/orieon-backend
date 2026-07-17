@@ -96,6 +96,9 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
         raise HTTPException(status_code=503, detail="Signups are temporarily closed. Please try again later.")
     if not body.terms_accepted:
         raise HTTPException(422, "You must accept the Terms of Service and Privacy Policy to create an account.")
+    from ...avatars import is_valid_avatar_url
+    if not is_valid_avatar_url(body.avatar_url):
+        raise HTTPException(422, "Invalid avatar selection.")
     enforce_password_policy(body.password)
 
     async with db_write_slot():
@@ -127,6 +130,7 @@ async def _signup_impl(body: SignupRequest, request: Request, db: AsyncSession):
         email=body.email.lower(),
         password_hash=hash_password(body.password),
         name=body.name,
+        avatar_url=body.avatar_url,
         country=body.country.upper()[:2] if body.country else geo.get("country_code", ""),
         verification_code=verification_code,
         verification_code_sent_at=datetime.now(timezone.utc),
@@ -719,6 +723,7 @@ async def _login_impl(body: LoginRequest, request: Request, db: AsyncSession):
         "user_id": str(user.id),
         "name": user.name,
         "email": user.email,
+        "avatar_url": user.avatar_url,
         "token": session_token,
         "license": license_info,
         "has_license_on_other_device": has_license_on_other_device,

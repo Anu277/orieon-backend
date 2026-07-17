@@ -22,6 +22,7 @@ class User(Base):
     email = Column(String(255), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
     name = Column(String(100), nullable=False)
+    avatar_url = Column(String(500), nullable=True)  # must be one of app.avatars.ALL_AVATAR_URLS
     country = Column(String(2), default="")
     email_verified = Column(Boolean, default=False)
     is_blocked = Column(Boolean, default=False)

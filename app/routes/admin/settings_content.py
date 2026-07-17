@@ -123,6 +123,11 @@ async def update_settings(
             db.add(Setting(key=key, value=str(value)))
     await db.commit()
 
+    # Pricing-related keys affect the cached /api/plans response — clear it so
+    # the change is visible immediately instead of waiting for a process restart.
+    if any(k in ("FREE_TRIAL_MONTHS", "FREE_UNTIL_DATE", "PAYMENT_MODE", "FREE_TRIAL_ENABLED") for k in body.settings):
+        _invalidate_plan_caches()
+
     # If any rate limit keys were updated, reload the rate limiter
     rl_keys = {k: v for k, v in body.settings.items() if k.startswith("RL_")}
     if rl_keys:
@@ -379,6 +384,7 @@ async def configure_free_plan(body: FreePlanConfigRequest, request: Request = No
     ))
 
     await db.commit()
+    _invalidate_plan_caches()
 
     if body.mode == "months":
         detail = f"Free trial set to {body.months} month(s), {updated_count} licenses extended"

@@ -45,6 +45,23 @@ class NotificationWebRead(Base):
     )
 
 
+class NotificationWebDismissed(Base):
+    """Per-user 'deleted from my feed' marker. A broadcast Notification row is
+    shared across every recipient, so one user deleting it can't remove the row
+    itself — this hides it from that user's feed only, same pattern as
+    NotificationWebRead for read-state."""
+    __tablename__ = "notification_web_dismissed"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    notification_id = Column(UUID(as_uuid=True), ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    dismissed_at = Column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("notification_id", "user_id", name="uq_notif_user_web_dismissed"),
+    )
+
+
 class Setting(Base):
     __tablename__ = "settings"
 

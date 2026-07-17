@@ -18,7 +18,7 @@ from .lifespan import lifespan
 from .logging_setup import logger
 from .public_routes import router as public_router
 from .public_routes.site_content import invalidate_site_content_cache
-from .routes import admin, auth, feedback, issues, license, payment, telemetry, updates
+from .routes import admin, auth, feedback, internal_jobs, issues, license, payment, telemetry, updates, web_dashboard
 from .security import AdminAuditMiddleware, RateLimitMiddleware, SecurityHeadersMiddleware
 
 app = FastAPI(
@@ -70,6 +70,8 @@ app.include_router(issues.router)
 app.include_router(payment.router)
 app.include_router(admin.router)
 app.include_router(updates.router)
+app.include_router(web_dashboard.router)
+app.include_router(internal_jobs.router)
 app.include_router(public_router)
 
 

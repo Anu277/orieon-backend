@@ -53,6 +53,7 @@ async def my_subscription(
     is_active = bool(lic and lic.expires_at > now)
     tier = lic.tier if lic else "free"
     expires_at = lic.expires_at.isoformat() if (lic and is_active) else None
+    issued_at = lic.issued_at.isoformat() if (lic and lic.issued_at and is_active) else None
 
     tier_labels = {"premium": "Pro", "free_trial": "Free Trial", "free": "Free"}
     plan_label = tier_labels.get(tier, tier.title())
@@ -71,6 +72,7 @@ async def my_subscription(
         "is_active": is_active,
         "plan_label": plan_label,
         "expires_at": expires_at,
+        "issued_at": issued_at,
         "payments": [
             {
                 "id": str(p.id),

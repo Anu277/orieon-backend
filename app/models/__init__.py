@@ -1,7 +1,7 @@
 from ..database import Base
 from ._shared import new_uuid, utcnow
 from .billing import ActivationCode, CheckoutToken, License, Payment, Plan
-from .content import Notification, NotificationRead, NotificationWebRead, Setting, SiteContent
+from .content import Notification, NotificationRead, NotificationWebDismissed, NotificationWebRead, Setting, SiteContent
 from .ops import (
     BenchmarkResult,
     DeviceRemovalRequest,
@@ -26,6 +26,7 @@ __all__ = [
     "Notification",
     "NotificationRead",
     "NotificationWebRead",
+    "NotificationWebDismissed",
     "Setting",
     "SiteContent",
     "BenchmarkResult",

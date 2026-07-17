@@ -2,9 +2,16 @@
 
 from fastapi import APIRouter, HTTPException
 
+from ..avatars import AVATAR_GROUPS
 from ..config import settings as app_settings
 
 router = APIRouter()
+
+
+@router.get("/api/avatars")
+async def get_avatars():
+    """Curated avatar catalog, grouped — used by the signup wizard and profile editor."""
+    return {"groups": AVATAR_GROUPS}
 
 
 @router.post("/api/dev/seed-country")

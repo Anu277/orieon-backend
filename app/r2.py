@@ -18,6 +18,7 @@ logger = logging.getLogger("orieon.r2")
 _MAX_UPLOAD_BYTES = 5 * 1024 * 1024      # 5MB, matches the old raw-byte limit
 _MAX_DIMENSION_PX = 8000                  # guards against decompression-bomb-style images
 _MAX_PIXELS = 40_000_000                  # ~40MP — belt-and-suspenders on top of the dimension cap
+_MAX_LOG_BYTES = 100 * 1024                # 100KB — matches the legacy inline-log-text cap
 
 # Only these formats are accepted; each maps to the extension/MIME we re-encode as.
 # Re-encoding (not just re-saving the original bytes) strips any non-image payload
@@ -89,8 +90,9 @@ def _decode_and_validate_image(raw_bytes: bytes) -> tuple[bytes, str, str] | Non
 
 def upload_base64_image(b64_data: str, folder: str = "issues") -> str | None:
     """
-    Upload a base64-encoded image to R2. Returns the public URL or None on failure.
-    Accepts both raw base64 and data URI format (data:image/png;base64,...).
+    Upload a base64-encoded image to R2. Returns the object KEY (not a URL — the
+    bucket is private, callers must presign_key()/presign_stored_url() to read it
+    back). Accepts both raw base64 and data URI format (data:image/png;base64,...).
 
     The payload is decoded and re-encoded via Pillow before upload — this
     confirms it's a genuine image (not an executable or arbitrary file renamed
@@ -125,9 +127,7 @@ def upload_base64_image(b64_data: str, folder: str = "issues") -> str | None:
             Body=image_bytes,
             ContentType=mime,
         )
-
-        base_url = settings.R2_PUBLIC_URL.rstrip("/")
-        return f"{base_url}/{key}"
+        return key
 
     except Exception as e:
         logger.warning(f"Image upload failed: {e}")
@@ -139,16 +139,27 @@ def presign_stored_url(stored_url: str | None, expires_in: int = 3600) -> str | 
     Convert a previously-stored R2 object URL (from upload_base64_image, saved as a
     plain public URL) into a fresh short-lived presigned URL. Needed because the
     bucket is private — the old public URL alone no longer grants access.
+
+    Legacy path — rows written before the switch to key-based storage hold a full
+    R2_PUBLIC_URL-prefixed string here. New rows store a bare key instead (see
+    presign_key below), since R2_PUBLIC_URL is no longer a live domain.
     """
     if not stored_url:
         return None
 
     base_url = settings.R2_PUBLIC_URL.rstrip("/")
     if not stored_url.startswith(base_url + "/"):
-        # Not an R2-hosted URL (or public base changed) — return as-is rather than guessing.
-        return stored_url
+        # Not a legacy public-URL value — treat it as a bare key.
+        return presign_key(stored_url, expires_in=expires_in)
 
     key = stored_url[len(base_url) + 1:]
+    return presign_key(key, expires_in=expires_in)
+
+
+def presign_key(key: str | None, expires_in: int = 3600) -> str | None:
+    """Generate a fresh presigned GET URL for a known R2 object key."""
+    if not key:
+        return None
     try:
         return _client().generate_presigned_url(
             "get_object",
@@ -156,5 +167,36 @@ def presign_stored_url(stored_url: str | None, expires_in: int = 3600) -> str | 
             ExpiresIn=expires_in,
         )
     except Exception as e:
-        logger.warning(f"Failed to presign stored URL for key {key!r}: {e}")
+        logger.warning(f"Failed to presign key {key!r}: {e}")
+        return None
+
+
+def upload_log_text(text: str, folder: str = "issues/logs") -> str | None:
+    """
+    Validate and upload a log file's text content to R2. Returns the object KEY
+    (not a URL — the bucket is private, callers must presign_key() to read it back).
+
+    Validated BEFORE storage, same principle as upload_base64_image: size-capped
+    and must be valid UTF-8 text, so nothing unvalidated (e.g. a binary/executable
+    smuggled in under a .log extension) ever lands in the bucket in the first place.
+    """
+    if not settings.R2_ACCESS_KEY_ID or not settings.R2_BUCKET_NAME:
+        return None
+    try:
+        raw_bytes = text.encode("utf-8")
+        if len(raw_bytes) > _MAX_LOG_BYTES:
+            raw_bytes = raw_bytes[:_MAX_LOG_BYTES]
+
+        date_prefix = datetime.now(timezone.utc).strftime("%Y/%m")
+        key = f"{folder}/{date_prefix}/{uuid.uuid4().hex}.log"
+
+        _client().put_object(
+            Bucket=settings.R2_BUCKET_NAME,
+            Key=key,
+            Body=raw_bytes,
+            ContentType="text/plain; charset=utf-8",
+        )
+        return key
+    except Exception as e:
+        logger.warning(f"Log upload failed: {e}")
         return None
