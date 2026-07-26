@@ -83,6 +83,9 @@ class Payment(Base):
     card_brand = Column(String(20), default="")                # "visa" | "mastercard" | "amex" etc.
     card_last4 = Column(String(4), default="")
     card_country = Column(String(2), default="")
+    payment_method_detail = Column(String(255), default="")    # UPI VPA / bank name / wallet name — the
+                                                                 # non-card specifics that used to only exist
+                                                                 # transiently on the invoice email, never stored
     buyer_name = Column(String(100), default="")
     buyer_country = Column(String(2), default="")
     buyer_city = Column(String(100), default="")

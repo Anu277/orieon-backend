@@ -298,7 +298,11 @@ async def send_license_key_email(
     payment_method: str = "",
     payment_provider: str = "",
     buyer_country: str = "",
+    date_paid_override: str = "",
 ) -> bool:
+    """date_paid_override: pass the real captured_at (ISO string) when resending
+    an invoice for a payment that didn't just happen — without it, the invoice
+    date is "now", which is only correct at original-send time."""
     from datetime import datetime, timezone
     import hashlib
 
@@ -314,7 +318,13 @@ async def send_license_key_email(
     except Exception:
         exp_fmt = expires_at[:10]
 
-    invoice_date = now_utc.strftime("%d %b %Y")
+    if date_paid_override:
+        try:
+            invoice_date = datetime.fromisoformat(date_paid_override.replace("Z", "+00:00")).strftime("%d %b %Y")
+        except Exception:
+            invoice_date = now_utc.strftime("%d %b %Y")
+    else:
+        invoice_date = now_utc.strftime("%d %b %Y")
     if invoice_number:
         invoice_no = invoice_number
     else:
@@ -355,8 +365,84 @@ async def send_license_key_email(
     html = _simple_base(f"Invoice {invoice_no}: {plan_display}", body, footer_lines,
                          [("Privacy", "/privacy"), ("Refund Policy", "/refund"), ("Help", "/help")])
 
+    from .invoice import render_invoice_pdf
+    from .transport import Attachment
+
+    pdf_bytes = render_invoice_pdf(
+        invoice_number=invoice_no,
+        date_paid=invoice_date,
+        customer_name=name,
+        customer_email=to,
+        plan_name=plan_display,
+        amount_display=amount_display,
+        expires_at=exp_fmt,
+        transaction_id=txn_display,
+        payment_method=payment_method,
+        payment_provider=payment_provider,
+        buyer_country=buyer_country,
+    )
+    attachments = [Attachment(f"{invoice_no}.pdf", pdf_bytes)] if pdf_bytes else None
+
     return await send_email(
         to,
         f"Invoice {invoice_no}: {plan_display}",
         html,
+        attachments=attachments,
+    )
+
+
+async def send_ticket_confirmation_email(
+    to: str,
+    name: str,
+    ticket_id: str,
+    topic: str,
+    description: str,
+    next_steps: str,
+) -> bool:
+    """Confirmation sent for both the authenticated support-ticket flow
+    (issues.py) and the dashboard's Report an Issue card (web_dashboard.py) —
+    same template, only the topic/next_steps text differs per category."""
+    greeting = _greeting(name)
+
+    body = f"""
+        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#FF4D00;letter-spacing:0.14em;text-transform:uppercase;">{greeting}</p>
+        <h1 class="title" style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:28px;font-weight:600;line-height:1.2;color:#1a1a1a;">Report <span style="color:#FF4D00;">received</span></h1>
+        <p style="margin:0 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#666666;line-height:1.7;">We received your report and have assigned it a ticket ID.</p>
+
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#f9f9f9;border:1px solid #eeeeee;border-radius:8px;">
+          <tr><td style="padding:16px;">
+            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+              <tr>
+                <td style="padding:6px 12px 6px 0;font-family:Arial,Helvetica,sans-serif;color:#888888;font-size:12px;width:110px;vertical-align:top;">TICKET ID</td>
+                <td style="padding:6px 0;font-family:'Courier New',Courier,monospace;font-weight:bold;color:#FF4D00;font-size:15px;">{ticket_id}</td>
+              </tr>
+              <tr>
+                <td style="padding:6px 12px 6px 0;font-family:Arial,Helvetica,sans-serif;color:#888888;font-size:12px;vertical-align:top;">TOPIC</td>
+                <td style="padding:6px 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a1a1a;">{topic}</td>
+              </tr>
+              <tr>
+                <td style="padding:6px 12px 6px 0;font-family:Arial,Helvetica,sans-serif;color:#888888;font-size:12px;vertical-align:top;">YOUR MESSAGE</td>
+                <td style="padding:6px 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#444444;">{description}</td>
+              </tr>
+            </table>
+          </td></tr>
+        </table>
+
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin-top:16px;background-color:#fff8f5;border-left:3px solid #FF4D00;">
+          <tr><td style="padding:12px 16px;">
+            <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:13px;color:#FF4D00;">What happens next</p>
+            <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555555;line-height:1.6;">{next_steps}</p>
+          </td></tr>
+        </table>
+    """
+
+    footer_lines = [
+        f'Keep your ticket ID <strong style="color:#666666;">{ticket_id}</strong> for any follow-up. Reply to this email if you have more details to add.',
+    ]
+
+    return await send_email(
+        to,
+        f"[Orieon Support] Ticket {ticket_id} — {topic}",
+        _simple_base(f"Ticket {ticket_id} — Orieon Support", body, footer_lines,
+                      [("Privacy", "/privacy"), ("Help", "/help")]),
     )

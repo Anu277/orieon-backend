@@ -13,8 +13,8 @@ from .stats import invalidate_stats_cache
 router = APIRouter()
 
 INSTALLER_KEYS = {
-    "vulkan": "installer/orieon-3.0.0-vulkan-setup.exe",
-    "cuda": "installer/orieon-3.0.0-cuda-setup.exe",
+    "vulkan": "installer/orieon-3.1.0-vulkan-setup.exe",
+    "cuda": "installer/orieon-3.1.0-cuda-setup.exe",
 }
 PRESIGNED_URL_TTL_SECONDS = 6 * 60 * 60  # 6 hours — frontend must re-request after this
 
@@ -36,7 +36,7 @@ async def _increment_download_count():
         else:
             row.value = str(int(row.value or "0") + 1)
         await db.commit()
-    invalidate_stats_cache()
+    await invalidate_stats_cache()
 
 
 def _ip(request: Request) -> str:
@@ -57,7 +57,7 @@ def _r2_client():
 @router.post("/api/download-click")
 async def record_download_click(request: Request, background_tasks: BackgroundTasks):
     """Legacy endpoint — kept for backwards compat."""
-    require_rate_limit(f"download-click:{_ip(request)}", 20, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"download-click:{_ip(request)}", 20, 60, "Too many requests. Please wait {retry_after} seconds.")
     background_tasks.add_task(_increment_download_count)
     return {"status": "ok"}
 
@@ -71,7 +71,7 @@ async def get_download_url(variant: str, request: Request, background_tasks: Bac
     if installer_key is None:
         raise HTTPException(404, "Unknown installer variant")
 
-    require_rate_limit(f"download:{_ip(request)}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"download:{_ip(request)}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
     background_tasks.add_task(_increment_download_count)
 
     s3 = _r2_client()
@@ -88,7 +88,7 @@ async def get_model_download_urls(request: Request):
     """Returns fresh presigned R2 URLs for every self-hosted AI model, keyed to match
     model_config.json's model keys. Called by the desktop app instead of using the
     (now-removed) public cdn.orieon.in model links directly."""
-    require_rate_limit(f"model-urls:{_ip(request)}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"model-urls:{_ip(request)}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
 
     s3 = _r2_client()
     urls = {

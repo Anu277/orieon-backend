@@ -15,12 +15,12 @@ from ...models import License, Notification, Plan, Setting
 router = APIRouter()
 
 
-def _invalidate_plan_caches() -> None:
+async def _invalidate_plan_caches() -> None:
     """Called after any plan/pricing change: clear site-content + plans caches, purge CDN."""
     from ...main import invalidate_site_content_cache
     from ...geo import invalidate_plans_cache, purge_plans_cache_bg
-    invalidate_site_content_cache()
-    invalidate_plans_cache()
+    await invalidate_site_content_cache()
+    await invalidate_plans_cache()
     purge_plans_cache_bg()
 
 
@@ -126,7 +126,7 @@ async def update_settings(
     # Pricing-related keys affect the cached /api/plans response — clear it so
     # the change is visible immediately instead of waiting for a process restart.
     if any(k in ("FREE_TRIAL_MONTHS", "FREE_UNTIL_DATE", "PAYMENT_MODE", "FREE_TRIAL_ENABLED") for k in body.settings):
-        _invalidate_plan_caches()
+        await _invalidate_plan_caches()
 
     # If any rate limit keys were updated, reload the rate limiter
     rl_keys = {k: v for k, v in body.settings.items() if k.startswith("RL_")}
@@ -384,7 +384,7 @@ async def configure_free_plan(body: FreePlanConfigRequest, request: Request = No
     ))
 
     await db.commit()
-    _invalidate_plan_caches()
+    await _invalidate_plan_caches()
 
     if body.mode == "months":
         detail = f"Free trial set to {body.months} month(s), {updated_count} licenses extended"
@@ -443,7 +443,7 @@ async def update_site_content(body: dict, request: Request = None, db: AsyncSess
             changed_keys.append(key)
     await db.commit()
     from ...main import invalidate_site_content_cache
-    invalidate_site_content_cache()
+    await invalidate_site_content_cache()
     await log_admin_action(request, "site_content_updated", f"Updated {updated} keys: {', '.join(changed_keys[:10])}", db)
     return {"ok": True, "updated": updated}
 
@@ -560,7 +560,7 @@ async def admin_create_plan(body: PlanCreateRequest, request: Request = None, db
         db.add(notif)
 
     await db.commit()
-    _invalidate_plan_caches()
+    await _invalidate_plan_caches()
     price_str = f"₹{body.amount // 100}" if body.currency == "INR" else f"{body.amount // 100} {body.currency}"
     await log_admin_action(request, "plan_created", f"Plan '{body.id}' — {body.name} at {price_str} for {body.duration_days}d", db)
     return {"ok": True, "plan_id": plan.id}
@@ -622,7 +622,7 @@ async def admin_update_plan(plan_id: str, body: PlanUpdateRequest, request: Requ
         db.add(notif)
 
     await db.commit()
-    _invalidate_plan_caches()
+    await _invalidate_plan_caches()
     changed = ', '.join(f'{k}={v}' for k, v in body.model_dump(exclude_none=True).items())
     await log_admin_action(request, "plan_updated", f"Plan '{plan_id}': {changed}", db)
     return {"ok": True, "plan_id": plan.id}
@@ -636,7 +636,7 @@ async def admin_delete_plan(plan_id: str, request: Request = None, db: AsyncSess
         raise HTTPException(404, f"Plan '{plan_id}' not found")
     plan.is_active = False
     await db.commit()
-    _invalidate_plan_caches()
+    await _invalidate_plan_caches()
     await log_admin_action(request, "plan_deleted", f"Plan '{plan_id}' ({plan.name}) deactivated", db)
     return {"ok": True, "deactivated": plan_id}
 
@@ -645,7 +645,7 @@ async def admin_delete_plan(plan_id: str, request: Request = None, db: AsyncSess
 async def get_plans_cache_admin(_=Depends(require_admin)):
     """Return the current in-memory geo plans cache for admin inspection."""
     from ...geo import get_plans_cache
-    cache = get_plans_cache()
+    cache = await get_plans_cache()
     return {"cache": cache, "built": cache is not None, "countries": len(cache) if cache else 0}
 
 

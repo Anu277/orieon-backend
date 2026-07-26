@@ -1,16 +1,15 @@
 """Public platform-waitlist endpoint."""
 
-import time
-
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ..moderation import reject_disposable_email
+from ..security import rate_store
 
 router = APIRouter()
 
 # ── Notify-me rate limit — max 5 submissions per IP per day ──────────────────
-_notify_seen: dict[str, list[float]] = {}  # ip_hash → list of submission timestamps
+# Reuses the shared Redis-backed sliding-window limiter (security.rate_store).
 _NOTIFY_LIMIT = 5
 _NOTIFY_WINDOW = 86400  # 24 hours
 
@@ -32,13 +31,9 @@ async def notify_me(body: NotifyRequest, request: Request):
     # Rate limit: 5 submissions per IP per 24 hours (stops scripted spam)
     ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
     ip_hash = hashlib.sha256(ip.encode()).hexdigest()[:16]
-    now_ts = time.time()
-    timestamps = _notify_seen.get(ip_hash, [])
-    timestamps = [t for t in timestamps if now_ts - t < _NOTIFY_WINDOW]
-    if len(timestamps) >= _NOTIFY_LIMIT:
+    allowed, _retry_after = await rate_store.check(f"notify:{ip_hash}", _NOTIFY_LIMIT, _NOTIFY_WINDOW)
+    if not allowed:
         raise HTTPException(status_code=429, detail="Too many requests. Please try again tomorrow.")
-    timestamps.append(now_ts)
-    _notify_seen[ip_hash] = timestamps
 
     email = body.email.strip().lower()
     platform = body.platform.strip().lower()

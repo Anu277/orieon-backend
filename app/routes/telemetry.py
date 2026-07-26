@@ -105,7 +105,7 @@ async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(g
     now = datetime.now(timezone.utc)
 
     ping_key = body.hardware_id or (request.client.host if request.client else "unknown")
-    require_rate_limit(f"telemetry-ping:{ping_key}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"telemetry-ping:{ping_key}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
 
     # Parse client timestamp
     client_date = None
@@ -333,7 +333,7 @@ async def receive_tamper_alert(body: TamperAlertRequest, request: Request, db: A
 
     # Rate limit: max 10 tamper alerts per IP per 5 minutes to prevent alert flooding
     ip_key = f"tamper-ip:{ip}"
-    require_rate_limit(ip_key, 10, 300, "Too many tamper alerts. Retry after {retry_after}s.")
+    await require_rate_limit(ip_key, 10, 300, "Too many tamper alerts. Retry after {retry_after}s.")
 
     from ..security import log_security_alert
     import asyncio
@@ -360,7 +360,7 @@ async def submit_benchmark(
 
     # Rate limit: max 3 benchmark submissions per device per 24 hours
     rl_key = f"bench:{body.hardware_id}"
-    require_rate_limit(rl_key, 3, 86400, "Benchmark already recorded today. Retry after {retry_after}s.")
+    await require_rate_limit(rl_key, 3, 86400, "Benchmark already recorded today. Retry after {retry_after}s.")
 
     # Comparison key = best small RTF. Prefer the explicit field; else derive from gpu/cpu
     # so older/newer clients that only send the per-device RTFs still populate it.

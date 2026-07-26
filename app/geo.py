@@ -1,11 +1,13 @@
 """IP geolocation + country-wise pricing/provider using ip-api.com (free tier)."""
 
 import asyncio
+import json
 import logging
 import httpx
 from typing import Optional
 from fastapi import Request
 from .config import settings
+from .redis_client import get_redis
 
 logger = logging.getLogger("orieon.geo")
 
@@ -59,24 +61,38 @@ def get_client_ip(request: Request) -> str:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else ""
 
-# ── In-memory plans cache ─────────────────────────────────────────────────────
+# ── Plans cache (Redis, falls back to a local dict without REDIS_URL) ────────
 # Built from DB (India INR) + Paddle API (international prices)
 # Keyed by country code. Refreshed via admin endpoint.
-_plans_cache: Optional[dict] = None
+_PLANS_CACHE_KEY = "cache:plans"
+_local_plans_cache: Optional[dict] = None
 
 
-def get_plans_cache() -> Optional[dict]:
-    return _plans_cache
+async def get_plans_cache() -> Optional[dict]:
+    redis = get_redis()
+    if redis is not None:
+        raw = await redis.get(_PLANS_CACHE_KEY)
+        return json.loads(raw) if raw is not None else None
+    return _local_plans_cache
 
 
-def set_plans_cache(cache: dict) -> None:
-    global _plans_cache
-    _plans_cache = cache
+async def set_plans_cache(cache: dict) -> None:
+    global _local_plans_cache
+    redis = get_redis()
+    if redis is not None:
+        # No TTL — this cache is invalidated explicitly on pricing changes,
+        # not time-based, matching the original in-memory behavior.
+        await redis.set(_PLANS_CACHE_KEY, json.dumps(cache))
+        return
+    _local_plans_cache = cache
 
 
-def invalidate_plans_cache() -> None:
-    global _plans_cache
-    _plans_cache = None
+async def invalidate_plans_cache() -> None:
+    global _local_plans_cache
+    _local_plans_cache = None
+    redis = get_redis()
+    if redis is not None:
+        await redis.delete(_PLANS_CACHE_KEY)
 
 
 async def build_plans_cache(india_monthly: int, india_yearly: int, india_features: str = "", india_monthly_name: str = "Premium - Monthly", india_yearly_name: str = "Premium - Yearly", free_trial_days: int = 7, free_features: str = "", payment_mode: str = "paid") -> dict:
@@ -145,13 +161,13 @@ async def build_plans_cache(india_monthly: int, india_yearly: int, india_feature
         "is_vpn": True,
     }
 
-    set_plans_cache(cache)
+    await set_plans_cache(cache)
     return cache
 
 
 async def get_pricing_from_cache(country_code: str, is_vpn: bool = False, db=None) -> dict:
     """Get pricing for a country from cache. Falls back to __default__ if not found."""
-    cache = _plans_cache
+    cache = await get_plans_cache()
     if not cache:
         # Cache not built yet — fall back to live geo table
         return await get_pricing_for_country(country_code, is_vpn, db)

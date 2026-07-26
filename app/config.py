@@ -109,6 +109,7 @@ class Settings(BaseSettings):
 
     # ── Auth / Password policy ───────────────────────────────────────────
     MIN_PASSWORD_LENGTH: int = 8
+    MAX_PASSWORD_LENGTH: int = 128
     REQUIRE_PASSWORD_UPPERCASE: bool = True
     REQUIRE_PASSWORD_LOWERCASE: bool = True
     REQUIRE_PASSWORD_DIGIT: bool = True
@@ -119,6 +120,12 @@ class Settings(BaseSettings):
     REVIEW_HMAC_KEY: str = ""
     # Max age for signed requests (seconds) — reject anything older
     REVIEW_MAX_AGE_SECONDS: int = 60
+
+    # ── Redis (Upstash) — rate limiting, caches, payment SSE queue ───────
+    # rediss:// URL from the Upstash dashboard. Leave empty to run without
+    # Redis (falls back to allow-all rate limiting + no caching — fine for
+    # local dev, NOT fine for a multi-instance prod deployment).
+    REDIS_URL: str = ""
 
     # ── Cloudflare R2 (image/file storage) ──────────────────────────────
     R2_ACCOUNT_ID: str = ""

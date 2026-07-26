@@ -14,6 +14,7 @@ from ..geo import get_client_ip
 from ..models import Device, Notification, Review
 from ..moderation import reject_profanity_or_hate
 from ..rate_limit_helper import require_rate_limit
+from ..redis_client import get_redis
 from ..security import log_security_alert
 
 router = APIRouter(prefix="/api/feedback", tags=["feedback"])
@@ -111,10 +112,10 @@ async def submit_feedback(
 
     # 3. Rate limits: per-IP (3/day) AND per-device (3/day)
     ip_rl_key = f"feedback-submit:{ip}"
-    require_rate_limit(ip_rl_key, 3, 86400, "Too many review submissions. Please wait {retry_after} seconds.")
+    await require_rate_limit(ip_rl_key, 3, 86400, "Too many review submissions. Please wait {retry_after} seconds.")
 
     device_rl_key = f"feedback-device:{body.device_id}"
-    require_rate_limit(device_rl_key, 3, 86400, "Too many review submissions from this device. Please wait {retry_after} seconds.")
+    await require_rate_limit(device_rl_key, 3, 86400, "Too many review submissions from this device. Please wait {retry_after} seconds.")
 
     # 4. Upsert — update existing review if present, insert if new (only 1 review per device stored)
     existing_result = await db.execute(
@@ -193,14 +194,25 @@ async def submit_feedback(
     return {"ok": True, "message": "Thank you for your review"}
 
 
+import json as _json
 import time as _time
 
-# In-memory cache, keyed by (page, per_page). Served first on every request;
-# the DB is only queried when the cache is empty or older than _REVIEWS_CACHE_TTL.
+# Cache keyed by (page, per_page). Served first on every request; the DB is
+# only queried when the cache is empty or older than _REVIEWS_CACHE_TTL.
 # This keeps the public reviews section available (up to 24h stale) even if the
 # DB is briefly unreachable, instead of the section silently vanishing on the frontend.
-_reviews_cache: dict[tuple[int, int], tuple[float, dict]] = {}
+#
+# Redis-backed with two keys per page: a "fresh" key that expires after the
+# TTL (drives the recompute decision) and a "stale" key that never expires on
+# its own (always overwritten with the latest good result), so a DB outage
+# can still serve the last known reviews — same behavior as the original
+# single-dict in-memory cache. Falls back to a local dict without REDIS_URL.
 _REVIEWS_CACHE_TTL = 86400  # 24 hours
+_local_reviews_cache: dict[tuple[int, int], tuple[float, dict]] = {}
+
+
+def _reviews_cache_keys(page: int, per_page: int) -> tuple[str, str]:
+    return (f"cache:reviews:fresh:{page}:{per_page}", f"cache:reviews:stale:{page}:{per_page}")
 
 
 @router.get("")
@@ -220,9 +232,17 @@ async def get_reviews(
     offset = (page - 1) * per_page
     cache_key = (page, per_page)
 
-    cached = _reviews_cache.get(cache_key)
-    if cached and (_time.time() - cached[0]) < _REVIEWS_CACHE_TTL:
-        return cached[1]
+    redis = get_redis()
+    fresh_key, stale_key = _reviews_cache_keys(page, per_page)
+
+    if redis is not None:
+        cached_fresh = await redis.get(fresh_key)
+        if cached_fresh is not None:
+            return _json.loads(cached_fresh)
+    else:
+        local_cached = _local_reviews_cache.get(cache_key)
+        if local_cached and (_time.time() - local_cached[0]) < _REVIEWS_CACHE_TTL:
+            return local_cached[1]
 
     try:
         # Show: any user with a non-revoked license (any tier, including free_trial) OR website submissions (device_id starts with 'web-')
@@ -269,12 +289,25 @@ async def get_reviews(
                 for r in rows
             ],
         }
-        _reviews_cache[cache_key] = (_time.time(), response)
+        if redis is not None:
+            serialized = _json.dumps(response)
+            pipe = redis.pipeline()
+            pipe.set(fresh_key, serialized, ex=_REVIEWS_CACHE_TTL)
+            pipe.set(stale_key, serialized)  # no TTL — last known good
+            await pipe.execute()
+        else:
+            _local_reviews_cache[cache_key] = (_time.time(), response)
         return response
     except Exception:
         # DB unreachable — serve stale cache if we have any, rather than a hard error.
-        if cached:
-            return cached[1]
+        if redis is not None:
+            stale = await redis.get(stale_key)
+            if stale is not None:
+                return _json.loads(stale)
+        else:
+            local_cached = _local_reviews_cache.get(cache_key)
+            if local_cached:
+                return local_cached[1]
         raise
 
 
@@ -288,7 +321,7 @@ async def review_status(device_id: str, request: Request, db: AsyncSession = Dep
     # Per-IP rate limit: 10 requests per minute (prevents enumeration)
     ip = get_client_ip(request) or "unknown"
     ip_key = f"ip:{ip}:/api/feedback/status"
-    require_rate_limit(ip_key, 10, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(ip_key, 10, 60, "Too many requests. Please wait {retry_after} seconds.")
 
     existing = await db.execute(
         select(Review).where(Review.device_id == device_id)

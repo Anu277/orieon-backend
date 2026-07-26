@@ -277,7 +277,7 @@ async def start_trial(request: Request, db: AsyncSession = Depends(get_db), curr
 
     # Rate limit: 5 sends per day per user
     rl_key = f"start-trial:{user.id}"
-    require_rate_limit(rl_key, 5, 86400, "Too many code requests. Please wait {retry_after} seconds before trying again.")
+    await require_rate_limit(rl_key, 5, 86400, "Too many code requests. Please wait {retry_after} seconds before trying again.")
 
     # Block trial if user already has an active PAID license — no point giving a trial to a paying customer
     paid_lic_result = await db.execute(
@@ -372,7 +372,7 @@ async def start_trial(request: Request, db: AsyncSession = Depends(get_db), curr
 async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db), _: None = Depends(require_app_client)):
     # Per-email rate limit: 5 attempts per 5 minutes (prevents credential stuffing per account)
     email_key = f"login-email:{body.email.lower()}"
-    require_rate_limit(email_key, 5, 300, "Too many login attempts for this email. Please wait {retry_after} seconds.")
+    await require_rate_limit(email_key, 5, 300, "Too many login attempts for this email. Please wait {retry_after} seconds.")
 
     async with db_write_slot():
         return await _login_impl(body, request, db)
@@ -747,7 +747,7 @@ async def web_login(body: WebLoginRequest, request: Request, db: AsyncSession = 
     """Web dashboard login — validates credentials only, no device registration."""
     ip = get_client_ip(request)
     email_key = f"login-email:{body.email.lower()}"
-    require_rate_limit(email_key, 5, 300, "Too many login attempts. Please wait {retry_after} seconds.")
+    await require_rate_limit(email_key, 5, 300, "Too many login attempts. Please wait {retry_after} seconds.")
 
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     user = result.scalar_one_or_none()

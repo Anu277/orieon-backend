@@ -43,7 +43,7 @@ async def verify_email(body: VerifyEmailRequest, request: Request, db: AsyncSess
     email_key = f"verify:{body.email.lower()}"
     allowed_message = "Too many attempts. Try again in {retry_after} seconds."
     try:
-        require_rate_limit(email_key, app_settings.RL_VERIFY_EMAIL_PER_EMAIL_MAX, app_settings.RL_VERIFY_EMAIL_PER_EMAIL_WINDOW, allowed_message)
+        await require_rate_limit(email_key, app_settings.RL_VERIFY_EMAIL_PER_EMAIL_MAX, app_settings.RL_VERIFY_EMAIL_PER_EMAIL_WINDOW, allowed_message)
     except HTTPException:
         import asyncio
         asyncio.create_task(log_security_alert(

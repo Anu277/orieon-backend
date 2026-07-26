@@ -1,6 +1,7 @@
 """Public stats endpoint (cached) + visit tracking."""
 
 import hashlib
+import json
 import time as _time
 from datetime import datetime, timezone
 
@@ -13,18 +14,24 @@ from sqlalchemy import select as sa_select
 from ..database import async_session
 from ..models import License, Setting, SiteVisit, User
 from ..rate_limit_helper import require_rate_limit
+from ..redis_client import get_redis
 
 router = APIRouter()
 
-# ── In-memory stats cache ────────────────────────────────────────────────────
-_stats_cache: dict | None = None
-_stats_cache_at: float = 0
+# ── Stats cache (Redis, falls back to local dict without REDIS_URL) ─────────
+_STATS_CACHE_KEY = "cache:stats"
 _STATS_TTL = 1800  # seconds — recompute every 30 minutes
 
+_local_stats_cache: dict | None = None
+_local_stats_cache_at: float = 0
 
-def invalidate_stats_cache() -> None:
-    global _stats_cache
-    _stats_cache = None
+
+async def invalidate_stats_cache() -> None:
+    global _local_stats_cache
+    _local_stats_cache = None
+    redis = get_redis()
+    if redis is not None:
+        await redis.delete(_STATS_CACHE_KEY)
 
 
 async def _compute_stats() -> dict:
@@ -98,20 +105,30 @@ async def _compute_stats() -> dict:
 
 @router.get("/api/stats")
 async def public_stats(request: Request):
-    """Public endpoint — cached in memory for 5 min, so no DB hit on every page load."""
+    """Public endpoint — cached for 30 min (Redis, shared across instances), so no DB hit on every page load."""
     ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
-    require_rate_limit(f"stats:{ip}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
-    global _stats_cache, _stats_cache_at
+    await require_rate_limit(f"stats:{ip}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
+
+    redis = get_redis()
+    if redis is not None:
+        cached = await redis.get(_STATS_CACHE_KEY)
+        if cached is not None:
+            return json.loads(cached)
+        fresh = await _compute_stats()
+        await redis.set(_STATS_CACHE_KEY, json.dumps(fresh), ex=_STATS_TTL)
+        return fresh
+
+    global _local_stats_cache, _local_stats_cache_at
     now = _time.time()
-    if _stats_cache is None or (now - _stats_cache_at) > _STATS_TTL:
-        _stats_cache = await _compute_stats()
-        _stats_cache_at = now
-    return _stats_cache
+    if _local_stats_cache is None or (now - _local_stats_cache_at) > _STATS_TTL:
+        _local_stats_cache = await _compute_stats()
+        _local_stats_cache_at = now
+    return _local_stats_cache
 
 
-# ── Visit dedup cache — avoid a DB hit for repeated visits within 1 hour ────
-_visit_seen: dict[str, float] = {}   # ip_hash → timestamp of last DB write
+# ── Visit dedup — avoid a DB hit for repeated visits within 1 hour ──────────
 _VISIT_DEDUP_TTL = 3600              # 1 hour — same IP won't hit DB again within this window
+_local_visit_seen: dict[str, float] = {}   # fallback only, used when REDIS_URL isn't set
 
 
 async def _write_visit(ip: str, ip_hash: str) -> None:
@@ -137,24 +154,30 @@ async def _write_visit(ip: str, ip_hash: str) -> None:
         await db.commit()
 
     # Invalidate stats cache so next /api/stats fetch reflects new visit
-    invalidate_stats_cache()
+    await invalidate_stats_cache()
 
 
 @router.post("/api/visit")
 async def record_visit(request: Request, background_tasks: BackgroundTasks):
     """Public endpoint — upserts visit count per unique IP. DB write happens in the
-    background so the response doesn't wait on it, and is deduplicated in-memory per hour."""
+    background so the response doesn't wait on it, and is deduplicated per hour
+    (Redis-backed, shared across instances; falls back to a local dict without REDIS_URL)."""
     ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
-    require_rate_limit(f"visit:{ip}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"visit:{ip}", 10, 60, "Too many requests. Please wait {retry_after} seconds.")
     ip_hash = hashlib.sha256(ip.encode()).hexdigest()
-    now_ts = _time.time()
 
-    # If we've already written this IP to DB within the last hour, skip the DB entirely
-    if ip_hash in _visit_seen and (now_ts - _visit_seen[ip_hash]) < _VISIT_DEDUP_TTL:
-        return {"status": "ok"}
+    redis = get_redis()
+    if redis is not None:
+        seen_key = f"visitseen:{ip_hash}"
+        # SET ... NX returns None if the key already existed — that's our "already seen" signal
+        was_set = await redis.set(seen_key, "1", ex=_VISIT_DEDUP_TTL, nx=True)
+        if not was_set:
+            return {"status": "ok"}
+    else:
+        now_ts = _time.time()
+        if ip_hash in _local_visit_seen and (now_ts - _local_visit_seen[ip_hash]) < _VISIT_DEDUP_TTL:
+            return {"status": "ok"}
+        _local_visit_seen[ip_hash] = now_ts
 
-    _visit_seen[ip_hash] = now_ts
     background_tasks.add_task(_write_visit, ip, ip_hash)
-    return {"status": "ok"}
-
     return {"status": "ok"}

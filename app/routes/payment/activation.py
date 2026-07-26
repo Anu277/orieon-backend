@@ -138,6 +138,18 @@ async def complete_payment_activation(
 
     try:
         await db.commit()
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"{commit_error_context} commit failed | user={user.email} | payment={payment_id} | {e}")
+        raise
+
+    # The DB commit above is the source of truth — the license/payment are
+    # already saved at this point. The SSE notification below is a best-effort
+    # nicety (lets the browser update instantly instead of polling); a Redis
+    # outage here must NEVER be allowed to make an already-successful payment
+    # look like a failure to the caller (which could trigger a Razorpay/Paddle
+    # webhook retry of a payment that's already fully processed).
+    try:
         payload = {
             "has_license": True, "tier": plan["tier"],
             "license_key": lic.license_key,
@@ -146,11 +158,9 @@ async def complete_payment_activation(
         }
         if notify_payload_extra:
             payload.update(notify_payload_extra)
-        _notify_payment(str(user.id), payload)
+        await _notify_payment(str(user.id), payload)
     except Exception as e:
-        await db.rollback()
-        logger.error(f"{commit_error_context} commit failed | user={user.email} | payment={payment_id} | {e}")
-        raise
+        logger.warning(f"{commit_error_context} payment succeeded but SSE notify failed (client will fall back to polling) | user={user.email} | payment={payment_id} | {e}")
 
     asyncio.create_task(send_license_key_email(
         user.email, plan["tier"], expires_at.isoformat(),

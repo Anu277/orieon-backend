@@ -46,7 +46,7 @@ class DeviceFingerprint(BaseModel):
 
 class SignupRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., max_length=128)
     name: str = Field(..., min_length=1, max_length=128)
     avatar_url: str = Field(..., min_length=1, max_length=500)
     country: str = Field(default="", max_length=2)
@@ -58,14 +58,14 @@ class SignupRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., max_length=128)
     device_fingerprint: DeviceFingerprint = DeviceFingerprint()
     device_info: DeviceInfo = DeviceInfo()
 
 
 class VerifyEmailRequest(BaseModel):
     email: EmailStr
-    code: str
+    code: str = Field(..., max_length=32)
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -83,7 +83,7 @@ class GenerateDeviceSignatureResponse(BaseModel):
 
 class WebLoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., max_length=128)
 
 
 class ResendVerificationRequest(BaseModel):
@@ -91,18 +91,18 @@ class ResendVerificationRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
-    token: str
-    new_password: str
+    token: str = Field(..., max_length=512)
+    new_password: str = Field(..., max_length=128)
 
 
 class VerifyResetCodeRequest(BaseModel):
-    email: str
-    code: str
+    email: str = Field(..., max_length=255)
+    code: str = Field(..., max_length=32)
 
 
 class UpdateDeviceNameRequest(BaseModel):
-    device_id: str
-    device_name: str
+    device_id: str = Field(..., max_length=128)
+    device_name: str = Field(..., max_length=128)
 
 
 class SaveBenchmarkRequest(BaseModel):
@@ -115,7 +115,7 @@ class SkipDeviceNameRequest(BaseModel):
 
 
 class UpdateNameRequest(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=128)
 
 
 class UpdateAvatarRequest(BaseModel):

@@ -59,6 +59,57 @@ def verify_razorpay_signature(order_id: str, payment_id: str, signature: str) ->
     return hmac.compare_digest(expected, signature)
 
 
+def _extract_payment_method_detail(payment_entity: dict) -> str:
+    """The non-card method-specific detail (UPI VPA / bank name / wallet name)
+    Razorpay returns on the payment entity — persisted to Payment.payment_method_detail
+    so it survives past the one-time invoice email (previously only computed
+    transiently for the email and never stored, meaning a re-requested invoice
+    or an admin lookup later had no way to recover it)."""
+    method = (payment_entity.get("method") or "").lower()
+    if method == "upi":
+        return payment_entity.get("vpa", "") or ""
+    if method == "netbanking":
+        return payment_entity.get("bank", "") or ""
+    if method == "wallet":
+        return payment_entity.get("wallet", "") or ""
+    return ""
+
+
+def _format_payment_method_display(payment_entity: dict) -> str:
+    """Human-readable payment method for the invoice/receipt email, covering
+    every method Razorpay actually returns sub-details for (card/upi/
+    netbanking/wallet/emi) instead of only card and a raw fallback for
+    everything else."""
+    method = (payment_entity.get("method") or "").lower()
+    detail = _extract_payment_method_detail(payment_entity)
+
+    if method == "card":
+        card_info = payment_entity.get("card", {}) or {}
+        brand = card_info.get("network", "")
+        last4 = card_info.get("last4", "")
+        if brand and last4:
+            return f"{brand.title()} •••• {last4}"
+        return "Card"
+
+    if method == "upi":
+        return f"UPI ({detail})" if detail else "UPI"
+
+    if method == "netbanking":
+        return f"Netbanking ({detail})" if detail else "Netbanking"
+
+    if method == "wallet":
+        return f"{detail.title()} Wallet" if detail else "Wallet"
+
+    if method == "emi":
+        card_info = payment_entity.get("card", {}) or {}
+        brand = card_info.get("network", "")
+        last4 = card_info.get("last4", "")
+        base = f"{brand.title()} •••• {last4}" if (brand and last4) else "Card"
+        return f"{base} (EMI)"
+
+    return method.upper() if method else "—"
+
+
 def verify_razorpay_webhook(body: bytes, signature: str) -> bool:
     if not settings.RAZORPAY_WEBHOOK_SECRET:
         return False
@@ -229,12 +280,9 @@ async def _verify_payment_impl(body: VerifyPaymentRequest, db: AsyncSession):
         pay_record.card_brand = card_brand
         pay_record.card_last4 = card_last4
         pay_record.card_country = card_country
+        pay_record.payment_method_detail = _extract_payment_method_detail(rp_payment)
 
-    method_display = ""
-    if card_brand and card_last4:
-        method_display = f"{card_brand.title()} •••• {card_last4}"
-    elif method:
-        method_display = method.upper()
+    method_display = _format_payment_method_display(rp_payment)
 
     try:
         amount_display = await complete_payment_activation(
@@ -315,6 +363,7 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
             pay_record.card_brand = card_info.get("network", "").lower()
             pay_record.card_last4 = card_info.get("last4", "")
             pay_record.card_country = card_info.get("issuer_country", "")
+            pay_record.payment_method_detail = _extract_payment_method_detail(payment_entity)
         else:
             pay_record = Payment(
                 user_id=user.id, user_email=user.email, hardware_id="",
@@ -326,13 +375,12 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
                 card_brand=card_info.get("network", "").lower(),
                 card_last4=card_info.get("last4", ""),
                 card_country=card_info.get("issuer_country", ""),
+                payment_method_detail=_extract_payment_method_detail(payment_entity),
                 buyer_name=user.name or "",
             )
             db.add(pay_record)
 
-        card_brand_s = card_info.get("network", "").title()
-        card_last4_s = card_info.get("last4", "")
-        method_display = f"{card_brand_s} •••• {card_last4_s}" if card_last4_s else method.upper()
+        method_display = _format_payment_method_display(payment_entity)
 
         try:
             await complete_payment_activation(

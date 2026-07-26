@@ -20,6 +20,8 @@ def enforce_password_policy(password: str) -> None:
     """Raises HTTPException(422) if password fails the configured strength policy."""
     if len(password) < app_settings.MIN_PASSWORD_LENGTH:
         raise HTTPException(422, f"Password must be at least {app_settings.MIN_PASSWORD_LENGTH} characters")
+    if len(password) > app_settings.MAX_PASSWORD_LENGTH:
+        raise HTTPException(422, f"Password must be at most {app_settings.MAX_PASSWORD_LENGTH} characters")
     if app_settings.REQUIRE_PASSWORD_UPPERCASE and not re.search(r'[A-Z]', password):
         raise HTTPException(422, "Password must contain at least one uppercase letter")
     if app_settings.REQUIRE_PASSWORD_LOWERCASE and not re.search(r'[a-z]', password):

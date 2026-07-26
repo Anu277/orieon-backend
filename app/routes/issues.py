@@ -213,7 +213,7 @@ async def submit_web_report(
     alert_issue_report(f"[WEB] {body.category}", f"web-{ip}", description=body.description.strip(), user_email=body.email)
 
     # Send email notification to admin
-    if settings.RESEND_API_KEY and settings.ADMIN_ALERT_EMAIL:
+    if settings.ENABLE_EMAIL_SENDING and settings.ADMIN_ALERT_EMAIL:
         try:
             from ..email_service import send_email
             import asyncio
@@ -403,55 +403,20 @@ async def submit_support_ticket(
                 "Our team will review your request and get back to you within 24–48 hours."
             ),
         }
-        step_title, step_body = next_steps.get(body.category, next_steps['other'])
+        _, step_body = next_steps.get(body.category, next_steps['other'])
 
         # Email to user
-        if settings.RESEND_API_KEY:
+        if settings.ENABLE_EMAIL_SENDING:
             try:
-                from ..email_service import send_email
+                from ..email_service import send_ticket_confirmation_email
                 import asyncio
-                asyncio.create_task(send_email(
+                asyncio.create_task(send_ticket_confirmation_email(
                     to=user.email,
-                    subject=f"[Orieon Support] Ticket {ticket_id} — {TICKET_CATEGORIES[body.category]}",
-                    html=f"""
-                    <div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#1a1a1a">
-                      <div style="border-bottom:3px solid #FF4D00;padding-bottom:12px;margin-bottom:20px">
-                        <h2 style="margin:0;color:#FF4D00;font-size:20px">Orieon Support</h2>
-                        <p style="margin:4px 0 0;color:#666;font-size:13px">Ticket received</p>
-                      </div>
-
-                      <p style="font-size:15px">Hi {html_mod.escape(user.name or 'there')},</p>
-                      <p style="color:#444">We received your support request and have assigned it a ticket ID.</p>
-
-                      <div style="background:#f9f9f9;border:1px solid #eee;border-radius:8px;padding:16px;margin:16px 0">
-                        <table style="width:100%;border-collapse:collapse">
-                          <tr>
-                            <td style="padding:6px 12px 6px 0;color:#888;font-size:12px;width:110px;vertical-align:top">TICKET ID</td>
-                            <td style="padding:6px 0;font-family:monospace;font-weight:bold;color:#FF4D00;font-size:15px">{ticket_id}</td>
-                          </tr>
-                          <tr>
-                            <td style="padding:6px 12px 6px 0;color:#888;font-size:12px;vertical-align:top">TOPIC</td>
-                            <td style="padding:6px 0;font-size:13px">{TICKET_CATEGORIES[body.category]}</td>
-                          </tr>
-                          <tr>
-                            <td style="padding:6px 12px 6px 0;color:#888;font-size:12px;vertical-align:top">YOUR MESSAGE</td>
-                            <td style="padding:6px 0;font-size:13px;color:#444">{html_mod.escape(body.description.strip())}</td>
-                          </tr>
-                        </table>
-                      </div>
-
-                      <div style="background:#fff8f5;border-left:3px solid #FF4D00;padding:12px 16px;margin:16px 0;border-radius:0 6px 6px 0">
-                        <p style="margin:0 0 6px;font-weight:bold;font-size:13px;color:#FF4D00">{step_title}</p>
-                        <p style="margin:0;font-size:13px;color:#555;line-height:1.6">{step_body}</p>
-                      </div>
-
-                      <p style="font-size:12px;color:#999;margin-top:24px">
-                        Keep your ticket ID <strong>{ticket_id}</strong> for any follow-up.<br>
-                        Reply to this email if you have more details to add.<br><br>
-                        Orieon Support &middot; orieon.in/help
-                      </p>
-                    </div>
-                    """,
+                    name=user.name or "",
+                    ticket_id=ticket_id,
+                    topic=TICKET_CATEGORIES[body.category],
+                    description=html_mod.escape(body.description.strip()),
+                    next_steps=step_body,
                 ))
             except Exception:  # nosec B110
                 pass

@@ -152,10 +152,10 @@ async def _validate_license_impl(body: ValidateRequest, db: AsyncSession):
 async def activate_code(body: ActivateRequest, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
     # Rate limit: 5 attempts per 15 minutes per user
     rl_key = f"activate:{current_user.id}"
-    require_rate_limit(rl_key, 5, 900, "Too many activation attempts. Please wait {retry_after} seconds.")
+    await require_rate_limit(rl_key, 5, 900, "Too many activation attempts. Please wait {retry_after} seconds.")
     # Global rate limit per code — blocks multi-account brute force on the same code
     code_rl_key = f"activate-code:{body.activation_code}"
-    require_rate_limit(code_rl_key, 10, 3600, "Too many attempts on this code. Please wait {retry_after} seconds.")
+    await require_rate_limit(code_rl_key, 10, 3600, "Too many attempts on this code. Please wait {retry_after} seconds.")
 
     async with db_write_slot():
         return await _activate_code_impl(body, db, current_user)

@@ -1,5 +1,6 @@
 """Plan catalog: geo-aware pricing, Paddle price catalog fetch/cache, DB plan fallback."""
 
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from ...database import get_db
 from ...geo import geolocate_ip, get_client_ip
 from ...models import Plan
 from ...rate_limit_helper import require_rate_limit
+from ...redis_client import get_redis
 
 logger = logging.getLogger("orieon.payment")
 router = APIRouter()
@@ -79,8 +81,15 @@ async def paddle_request(method: str, path: str, json_data: dict = None, params:
 
 # Cache Paddle's price catalog briefly — it rarely changes and hitting their
 # API on every plan-list/checkout request would add real latency.
-_paddle_prices_cache: dict = {"data": None, "fetched_at": 0.0}
+# Two Redis keys: "fresh" expires after the TTL (drives the recompute decision),
+# "stale" never expires on its own (always overwritten with the latest good
+# fetch) so a Paddle outage can still serve the last known prices instead of
+# an empty list — same stale-serve-on-failure behavior as the original
+# in-memory single-dict version.
+_PADDLE_PRICES_FRESH_KEY = "cache:paddle_prices:fresh"
+_PADDLE_PRICES_STALE_KEY = "cache:paddle_prices:stale"
 _PADDLE_PRICES_CACHE_TTL = 300  # 5 minutes
+_local_paddle_prices_cache: dict = {"data": None, "fetched_at": 0.0}
 
 
 async def get_paddle_prices() -> list[dict]:
@@ -88,15 +97,25 @@ async def get_paddle_prices() -> list[dict]:
     live entirely in Paddle's dashboard, not in our DB — that table is
     India/Razorpay only). Returns a list of plan-shaped dicts."""
     import time
-    now = time.monotonic()
-    if _paddle_prices_cache["data"] is not None and (now - _paddle_prices_cache["fetched_at"]) < _PADDLE_PRICES_CACHE_TTL:
-        return _paddle_prices_cache["data"]
+    redis = get_redis()
+
+    if redis is not None:
+        cached = await redis.get(_PADDLE_PRICES_FRESH_KEY)
+        if cached is not None:
+            return json.loads(cached)
+    else:
+        now = time.monotonic()
+        if _local_paddle_prices_cache["data"] is not None and (now - _local_paddle_prices_cache["fetched_at"]) < _PADDLE_PRICES_CACHE_TTL:
+            return _local_paddle_prices_cache["data"]
 
     try:
         resp = await paddle_request("GET", "/prices", params={"status": "active", "include": "product"})
     except HTTPException:
         # Paddle unreachable — serve stale cache if we have one, else empty
-        return _paddle_prices_cache["data"] or []
+        if redis is not None:
+            stale = await redis.get(_PADDLE_PRICES_STALE_KEY)
+            return json.loads(stale) if stale is not None else []
+        return _local_paddle_prices_cache["data"] or []
 
     plans = []
     for price in resp.get("data", []):
@@ -124,8 +143,15 @@ async def get_paddle_prices() -> list[dict]:
         })
     plans.sort(key=lambda p: p["duration_days"])
 
-    _paddle_prices_cache["data"] = plans
-    _paddle_prices_cache["fetched_at"] = now
+    if redis is not None:
+        serialized = json.dumps(plans)
+        pipe = redis.pipeline()
+        pipe.set(_PADDLE_PRICES_FRESH_KEY, serialized, ex=_PADDLE_PRICES_CACHE_TTL)
+        pipe.set(_PADDLE_PRICES_STALE_KEY, serialized)  # no TTL — last known good
+        await pipe.execute()
+    else:
+        _local_paddle_prices_cache["data"] = plans
+        _local_paddle_prices_cache["fetched_at"] = time.monotonic()
     return plans
 
 
@@ -160,7 +186,7 @@ async def get_plan(db, plan_id: str) -> dict | None:
 @router.get("/plans")
 async def get_plans(request: Request, db: AsyncSession = Depends(get_db)):
     """Return geo-aware pricing. Country detected server-side from IP."""
-    require_rate_limit(f"payment-plans:{get_client_ip(request)}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"payment-plans:{get_client_ip(request)}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
     from ...models import Setting as _Setting
     payment_mode_row = await db.get(_Setting, "PAYMENT_MODE")
     payment_mode = payment_mode_row.value if payment_mode_row else "paid"

@@ -3,6 +3,7 @@ and the SSE payment-status stream."""
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -18,19 +19,37 @@ from ...database import get_db
 from ...db_concurrency import db_write_slot
 from ...deps import get_current_user, require_app_client
 from ...models import CheckoutToken, License, Payment, Plan, User
+from ...redis_client import get_redis
 from .plans import _format_amount_display, _resolve_geo, get_paddle_prices, get_plan, _yearly_strike_fields
 
 router = APIRouter()
+logger = logging.getLogger("orieon.payment.checkout")
 
 CHECKOUT_SITE_URL = "https://orieon.in"
 CHECKOUT_TOKEN_TTL = timedelta(minutes=5)  # must match the window checked in razorpay.py/paddle.py's "recent_token" guard
 
 
 # ── SSE payment bus ────────────────────────────────────────────────────────────
-_payment_queues: dict[str, asyncio.Queue] = {}
+# Backed by a Redis list per user (RPUSH from the webhook/verify path, BLPOP
+# from the SSE handler below) so the webhook and the browser's open SSE
+# connection don't need to land on the same Cloud Run instance. Falls back to
+# a local asyncio.Queue when REDIS_URL isn't configured (local dev only —
+# does NOT work across instances without Redis).
+_local_payment_queues: dict[str, asyncio.Queue] = {}
 
-def _notify_payment(user_id: str, payload: dict):
-    q = _payment_queues.get(str(user_id))
+_PAYMENT_QUEUE_TTL = 60  # seconds — self-cleans if nobody ever BLPOPs (tab closed before payment completed)
+
+
+async def _notify_payment(user_id: str, payload: dict):
+    redis = get_redis()
+    if redis is not None:
+        key = f"payment:{user_id}"
+        pipe = redis.pipeline()
+        pipe.rpush(key, json.dumps(payload))
+        pipe.expire(key, _PAYMENT_QUEUE_TTL)
+        await pipe.execute()
+        return
+    q = _local_payment_queues.get(str(user_id))
     if q:
         q.put_nowait(payload)
 
@@ -70,7 +89,7 @@ async def create_checkout_token(
     # the whole payment flow, so gating it here covers checkout-order too)
     from ...security import rate_store
     rl_key = f"checkout-token:{current_user.id}"
-    allowed, retry_after = rate_store.check(rl_key, 10, 3600)
+    allowed, retry_after = await rate_store.check(rl_key, 10, 3600)
     if not allowed:
         raise HTTPException(status_code=429, detail=f"Too many checkout attempts. Try again in {retry_after}s.")
 
@@ -230,10 +249,37 @@ async def payment_stream(request: Request, token: str = "", db: AsyncSession = D
         raise HTTPException(404, "User not found")
 
     uid = str(current_user.id)
-    q: asyncio.Queue = asyncio.Queue(maxsize=1)
-    _payment_queues[uid] = q
+    redis = get_redis()
 
     async def event_stream():
+        if redis is not None:
+            key = f"payment:{uid}"
+            while True:
+                try:
+                    item = await redis.blpop(key, timeout=25)
+                except Exception as e:
+                    # Redis unreachable mid-stream — don't crash the SSE connection,
+                    # degrade to keepalive-only. The frontend's own poll-based
+                    # fallback (checking /api/payment/license-status) still works;
+                    # this loop keeps retrying BLPOP in case Redis recovers.
+                    logger.warning(f"payment-stream BLPOP failed for user={uid}, degrading to keepalive: {e}")
+                    if await request.is_disconnected():
+                        return
+                    yield ": keepalive\n\n"
+                    await asyncio.sleep(5)
+                    continue
+                if item is None:
+                    if await request.is_disconnected():
+                        return
+                    yield ": keepalive\n\n"
+                    continue
+                _, raw_payload = item
+                yield f"data: {raw_payload}\n\n"
+                return
+
+        # No Redis configured — local single-instance fallback
+        q: asyncio.Queue = asyncio.Queue(maxsize=1)
+        _local_payment_queues[uid] = q
         try:
             while True:
                 try:
@@ -245,7 +291,7 @@ async def payment_stream(request: Request, token: str = "", db: AsyncSession = D
                         return
                     yield ": keepalive\n\n"
         finally:
-            _payment_queues.pop(uid, None)
+            _local_payment_queues.pop(uid, None)
 
     return StreamingResponse(
         event_stream(),

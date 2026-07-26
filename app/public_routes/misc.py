@@ -1,16 +1,19 @@
 """Small standalone public endpoints: health ping + dev-only seed helper."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..avatars import AVATAR_GROUPS
 from ..config import settings as app_settings
+from ..geo import get_client_ip
+from ..rate_limit_helper import require_rate_limit
 
 router = APIRouter()
 
 
 @router.get("/api/avatars")
-async def get_avatars():
+async def get_avatars(request: Request):
     """Curated avatar catalog, grouped — used by the signup wizard and profile editor."""
+    await require_rate_limit(f"avatars:{get_client_ip(request)}", 30, 60, "Too many requests. Please wait {retry_after} seconds.")
     return {"groups": AVATAR_GROUPS}
 
 

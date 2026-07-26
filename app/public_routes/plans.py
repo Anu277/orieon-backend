@@ -15,7 +15,7 @@ router = APIRouter()
 async def get_plans(request: Request):
     """Public endpoint — returns geo-aware pricing for the visitor's country."""
     # Build cache lazily on first call
-    if get_plans_cache() is None:
+    if await get_plans_cache() is None:
         async with async_session() as db:
             plans_result = await db.execute(
                 sa_select(Plan).where(Plan.is_active == True).order_by(Plan.duration_days)

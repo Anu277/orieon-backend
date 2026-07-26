@@ -179,7 +179,7 @@ async def lifespan(app: FastAPI):
         content_count = (await db.execute(select(func.count()).select_from(SiteContent))).scalar()
         if content_count == 0:
             defaults = [
-                ("hero.badge", "V3.0 Intelligence", "hero"),
+                ("hero.badge", "V3.1 Intelligence", "hero"),
                 ("hero.subtitle", "The world's first AI-native video player that indexes every word, visual, and moment. Search your local library like a private neural network.", "hero"),
                 ("pricing.title", "Two plans. Both free.", "pricing"),
                 ("pricing.subtitle", "Every feature is completely free right now. No credit card, no time limit, no catch.", "pricing"),

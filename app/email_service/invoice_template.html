@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    @page {
+        size: A4;
+        margin: 2.6cm;
+        @bottom-left {
+            content: "Questions about this receipt? Write to {{ seller_email }}";
+            font-size: 8.5pt;
+            color: #888888;
+        }
+        @bottom-right {
+            content: "Page " counter(page) " of " counter(pages);
+            font-size: 8.5pt;
+            color: #888888;
+        }
+    }
+
+    body {
+        font-family: Helvetica, Arial, sans-serif;
+        font-size: 10pt;
+        color: #1a1a1a;
+    }
+
+    .page-frame {
+        padding: 0;
+    }
+
+    .logo {
+        height: 34pt;
+        vertical-align: middle;
+        padding-right: 12px;
+    }
+
+    .brand-name {
+        font-size: 19pt;
+        font-weight: normal;
+        color: #1a1a1a;
+        vertical-align: middle;
+    }
+
+    .muted {
+        color: #555555;
+        line-height: 1.4;
+    }
+
+    .header-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    .header-table td {
+        vertical-align: top;
+    }
+
+    .header-right {
+        text-align: right;
+    }
+
+    .receipt-title {
+        font-size: 17pt;
+        font-weight: normal;
+        color: #1a1a1a;
+        border-bottom: 1.5px solid #1a1a1a;
+        padding-bottom: 6px;
+        margin: 0 0 8px 0;
+    }
+
+    .meta-table {
+        border-collapse: collapse;
+    }
+
+    .meta-table td {
+        padding: 0 8px 2px 0;
+        font-size: 10pt;
+        line-height: 1.4;
+    }
+
+    .header-divider {
+        border: none;
+        border-top: 1px solid #cccccc;
+        margin: 26px 0 28px 0;
+    }
+
+    .parties-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    .parties-table td {
+        width: 50%;
+        vertical-align: top;
+    }
+
+    .billed-to {
+        padding-left: 24px;
+        border-left: 1px solid #dddddd;
+        text-align: right;
+    }
+
+    .section-title {
+        font-size: 11pt;
+        font-weight: bold;
+        color: #1a1a1a;
+        margin: 0 0 8px 0;
+    }
+
+    .party-name {
+        font-weight: normal;
+        font-size: 10.5pt;
+        margin-bottom: 4px;
+    }
+
+    .section-block {
+        margin-top: 34px;
+    }
+
+    .items-table {
+        width: 100%;
+        border-collapse: collapse;
+        border: 1px solid #cccccc;
+        border-radius: 8px;
+        overflow: hidden;
+    }
+
+    .items-table th {
+        text-align: left;
+        background-color: #f2f2f2;
+        border-bottom: 1px solid #cccccc;
+        padding: 10px 14px;
+        font-size: 9.5pt;
+        font-weight: normal;
+        color: #1a1a1a;
+    }
+
+    .items-table td {
+        padding: 14px 14px;
+        vertical-align: top;
+        border-bottom: 1px solid #eeeeee;
+    }
+
+    .items-table tr:last-child td {
+        border-bottom: none;
+    }
+
+    .items-table .num {
+        text-align: right;
+        border-left: 1px solid #cccccc;
+    }
+
+    .payment-title {
+        font-size: 12pt;
+        font-weight: bold;
+        color: #1a1a1a;
+        margin: 0 0 10px 0;
+    }
+
+    .payment-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    .payment-table th {
+        text-align: left;
+        border-bottom: 1px solid #333333;
+        padding: 6px 0 10px 0;
+        font-size: 9.5pt;
+        font-weight: normal;
+        color: #1a1a1a;
+    }
+
+    .payment-table td {
+        padding: 12px 0;
+        vertical-align: top;
+    }
+
+    .payment-table .num {
+        text-align: right;
+    }
+
+    .total-row td {
+        border-top: 1px solid #cccccc;
+        font-weight: normal;
+        font-size: 11pt;
+        padding: 14px 14px;
+    }
+
+    .payment-note {
+        margin-top: 20px;
+        font-size: 9.5pt;
+        color: #555555;
+        line-height: 1.5;
+    }
+</style>
+</head>
+<body>
+<div class="page-frame">
+
+    <table class="header-table">
+        <tr>
+            <td>
+                <p class="receipt-title">Receipt</p>
+                <table class="meta-table">
+                    <tr><td class="muted">Date paid:</td><td class="muted">{{ date_paid }}</td></tr>
+                    <tr><td class="muted">Invoice #:</td><td class="muted">{{ invoice_number }}</td></tr>
+                </table>
+            </td>
+            <td class="header-right">
+                {% if seller_logo %}
+                <img src="{{ seller_logo }}" class="logo" alt="{{ brand_name }}"><span class="brand-name">{{ brand_name }}</span>
+                {% else %}
+                <span class="brand-name">{{ brand_name }}</span>
+                {% endif %}
+            </td>
+        </tr>
+    </table>
+
+    <hr class="header-divider">
+
+    <table class="parties-table">
+        <tr>
+            <td>
+                <div class="section-title">Billed by</div>
+                <div class="party-name">{{ seller_name }}</div>
+                <p class="muted">{{ seller_address }}<br/>{{ seller_email }}</p>
+            </td>
+            <td class="billed-to">
+                <div class="section-title">Billed to</div>
+                <div class="party-name">{{ customer_name }}</div>
+                <p class="muted">{{ customer_email }}{% if buyer_country %}<br/>{{ buyer_country }}{% endif %}</p>
+            </td>
+        </tr>
+    </table>
+
+    <div class="section-block">
+        <table class="items-table">
+            <tr>
+                <th>Description</th>
+                <th class="num">Amount</th>
+            </tr>
+            <tr>
+                <td>{{ plan_name }}<br/><span class="muted">Valid until {{ expires_at }}</span></td>
+                <td class="num">{{ amount_display }}</td>
+            </tr>
+            <tr class="total-row">
+                <td>Total paid</td>
+                <td class="num">{{ amount_display }}</td>
+            </tr>
+        </table>
+    </div>
+
+    <div class="section-block">
+        <div class="payment-title">Payment</div>
+        <table class="payment-table">
+            <tr>
+                <th>Method</th>
+                <th>Transaction ID</th>
+            </tr>
+            <tr>
+                <td>{{ payment_method or "—" }}</td>
+                <td>{{ transaction_id }}</td>
+            </tr>
+        </table>
+        <p class="payment-note">Paid online via {{ payment_provider_display }}. This receipt is issued electronically and is valid without a signature.</p>
+    </div>
+
+</div>
+</body>
+</html>

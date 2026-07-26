@@ -37,12 +37,12 @@ def _simple_base(title: str, body_html: str, footer_lines: list[str], footer_lin
     links = footer_links if footer_links is not None else [
         ("Privacy", "/privacy"), ("Terms", "/terms"), ("Help", "/help"),
     ]
-    link_row = f'<a href="{SITE_URL}" style="color:#888888;text-decoration:underline;font-weight:600;">orieon.in</a>'
+    link_row = f'<a href="{SITE_URL}" style="color:#71717a;text-decoration:underline;font-weight:600;">orieon.in</a>'
     for label, path in links:
-        link_row += f'\n              <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="{SITE_URL}{path}" style="color:#888888;text-decoration:underline;">{label}</a>'
+        link_row += f'\n              <span style="color:#dddddd;">&nbsp;&middot;&nbsp;</span><a href="{SITE_URL}{path}" style="color:#71717a;text-decoration:underline;">{label}</a>'
 
     footer_paras = "".join(
-        f'<p style="margin:0 0 {"16px" if i < len(footer_lines) - 1 else "16px"};font-family:Arial,Helvetica,sans-serif;font-size:11px;color:{"#999999" if "hello@orieon.in" in line else "#bbbbbb"};line-height:1.7;">{line}</p>\n              '
+        f'<p style="margin:0 0 {"16px" if i < len(footer_lines) - 1 else "16px"};font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#71717a;line-height:1.7;">{line}</p>\n              '
         for i, line in enumerate(footer_lines)
     )
 
@@ -78,7 +78,7 @@ def _simple_base(title: str, body_html: str, footer_lines: list[str], footer_lin
               <p style="margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:11px;">
               {link_row}
               </p>
-              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#cccccc;line-height:1.7;">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#71717a;line-height:1.7;">
                 Orieon &middot; Operated by Anurag Bheemani (individual, not yet a registered company)<br />
                 {COMPANY_ADDRESS}<br />
                 &copy; 2026 Orieon. All rights reserved.

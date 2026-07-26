@@ -12,7 +12,7 @@ import html
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,7 +48,7 @@ async def _user_has_paid_access(db: AsyncSession, user_id) -> bool:
 # ── Review ───────────────────────────────────────────────────────────────────
 
 class DashboardReviewRequest(BaseModel):
-    rating: int
+    rating: int = Field(..., ge=1, le=5)
     review: str
     feedback: str = ""
 
@@ -84,7 +84,7 @@ async def submit_dashboard_review(
         raise HTTPException(400, "Review text is required")
 
     ip = request.client.host if request.client else ""
-    require_rate_limit(f"dashboard-review:{current_user.id}", 3, 86400, "Too many review submissions. Please wait {retry_after} seconds.")
+    await require_rate_limit(f"dashboard-review:{current_user.id}", 3, 86400, "Too many review submissions. Please wait {retry_after} seconds.")
 
     reject_profanity_or_hate(body.review.strip())
 
@@ -161,10 +161,10 @@ async def get_my_reviews(
 # ── Issue report ─────────────────────────────────────────────────────────────
 
 class DashboardIssueRequest(BaseModel):
-    category: str
+    category: str = Field(..., max_length=20)  # longest real value is "performance" (11 chars)
     description: str
-    context: str = ""
-    image: str = ""  # base64 encoded screenshot, optional
+    context: str = Field(default="", max_length=50)
+    image: str = Field(default="", max_length=10_000_000)  # base64 screenshot, optional — 10MB cap (~7.5MB decoded) as a schema-level backstop before the real 5MB check in upload_base64_image()
 
     @field_validator('description')
     @classmethod
@@ -176,6 +176,15 @@ class DashboardIssueRequest(BaseModel):
         return v
 
 
+DASHBOARD_ISSUE_NEXT_STEPS = {
+    'bug': "Our team will investigate the bug and include a fix in the next update. We may reach out if we need more details. Thank you for reporting.",
+    'crash': "Our team will investigate the crash. If you have a crash log or screenshot, reply to this email with it, it helps a lot. A fix will be included in the next update.",
+    'performance': "Our team will look into the performance issue. A fix or optimization will be included in a future update.",
+    'feature': "Your feature request has been logged. We review all requests and prioritize based on demand. If this gets added, you'll be among the first to know.",
+    'other': "Our team will review your request and get back to you within 24-48 hours.",
+}
+
+
 @router.post("/issue")
 async def submit_dashboard_issue(
     body: DashboardIssueRequest,
@@ -184,23 +193,35 @@ async def submit_dashboard_issue(
     current_user: User = Depends(get_current_user),
 ):
     """Submit an issue report from the dashboard. Available to any logged-in user."""
-    if body.category.strip().lower() not in ALLOWED_CATEGORIES:
+    category = body.category.strip().lower()
+    if category not in ALLOWED_CATEGORIES:
         raise HTTPException(400, "Invalid category")
 
     ip = request.client.host if request.client else ""
-    require_rate_limit(f"dashboard-issue:{current_user.id}", 5, 86400, "Too many reports today. Please try again tomorrow.")
+    await require_rate_limit(f"dashboard-issue:{current_user.id}", 5, 86400, "Too many reports today. Please try again tomorrow.")
 
     from ..r2 import upload_base64_image
     image_key = upload_base64_image(body.image, folder="issues") if body.image else None
     if body.image and image_key is None:
         raise HTTPException(400, "Uploaded file is not a valid image or is too large (max 5MB)")
 
+    from .issues import generate_ticket_id, TICKET_CATEGORIES
+    ticket_id = generate_ticket_id()
+    for _ in range(5):
+        existing = (await db.execute(select(IssueReport).where(IssueReport.ticket_id == ticket_id))).scalar_one_or_none()
+        if not existing:
+            break
+        ticket_id = generate_ticket_id()
+
+    safe_description = html.escape(body.description.strip())
+
     report = IssueReport(
+        ticket_id=ticket_id,
         device_id=f"web-{current_user.id}",
         user_id=current_user.id,
         user_email=current_user.email,
-        category=body.category.strip().lower(),
-        description=html.escape(body.description.strip()),
+        category=category,
+        description=safe_description,
         context=html.escape(body.context.strip()) if body.context else "Dashboard",
         image_url=image_key,
         client_timestamp=datetime.now(timezone.utc),
@@ -212,7 +233,23 @@ async def submit_dashboard_issue(
     from ..discord import alert_issue_report
     alert_issue_report(body.category, report.device_id, description=body.description.strip())
 
-    return {"ok": True, "message": "Issue report received"}
+    from ..config import settings as app_settings
+    if app_settings.ENABLE_EMAIL_SENDING:
+        try:
+            from ..email_service import send_ticket_confirmation_email
+            import asyncio
+            asyncio.create_task(send_ticket_confirmation_email(
+                to=current_user.email,
+                name=current_user.name or "",
+                ticket_id=ticket_id,
+                topic=TICKET_CATEGORIES.get(category, category),
+                description=safe_description,
+                next_steps=DASHBOARD_ISSUE_NEXT_STEPS.get(category, DASHBOARD_ISSUE_NEXT_STEPS['other']),
+            ))
+        except Exception:  # nosec B110
+            pass
+
+    return {"ok": True, "ticket_id": ticket_id, "message": "Issue report received"}
 
 
 @router.get("/issues")

@@ -63,7 +63,7 @@ async def reset_password(
     # Per-token rate limit
     reset_key = f"reset:{body.token[:16]}"
     try:
-        require_rate_limit(reset_key, app_settings.RL_RESET_PASSWORD_PER_EMAIL_MAX, app_settings.RL_RESET_PASSWORD_PER_EMAIL_WINDOW, "Too many attempts. Try again in {retry_after} seconds.")
+        await require_rate_limit(reset_key, app_settings.RL_RESET_PASSWORD_PER_EMAIL_MAX, app_settings.RL_RESET_PASSWORD_PER_EMAIL_WINDOW, "Too many attempts. Try again in {retry_after} seconds.")
     except HTTPException:
         import asyncio
         asyncio.create_task(log_security_alert(

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -13,52 +14,43 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from .config import settings as app_settings
 from .database import async_session
 from .models import SecurityAlert
+from .redis_client import get_redis
 
 
-# ── In-memory rate limiter ──────────────────────────────────────────────────
-# In production, use Redis. This is sufficient for single-instance deployments.
+# ── Rate limiter (Redis sorted-set sliding window, shared across instances) ──
+# Falls back to allow-everything if REDIS_URL isn't configured (local dev).
 
 class RateLimitStore:
-    def __init__(self):
-        self._hits: dict[str, list[float]] = defaultdict(list)
-        # Largest window_seconds ever used for each key, so cleanup doesn't
-        # purge a key before its own window has actually elapsed (previously
-        # hardcoded to 1 hour, which silently broke every 24h+ limit —
-        # e.g. start-trial/feedback/telemetry — by forgetting hits after 1h
-        # of inactivity, letting the limit reset far earlier than intended).
-        self._windows: dict[str, float] = {}
-        self._last_cleanup: float = time.time()
-        self._cleanup_interval: float = 300.0  # Purge stale keys every 5 minutes
+    async def check(self, key: str, max_requests: int, window_seconds: int) -> tuple[bool, int]:
+        """Returns (allowed, retry_after_seconds). retry_after is 0 if allowed.
 
-    def _maybe_cleanup(self, now: float):
-        """Periodically purge keys with no recent hits to prevent unbounded memory growth."""
-        if now - self._last_cleanup < self._cleanup_interval:
-            return
-        self._last_cleanup = now
-        # Remove keys whose most recent hit is older than that key's own window
-        # (not a fixed 1 hour — a 24h-window key must survive a full 24h idle).
-        stale_keys = [
-            k for k, hits in self._hits.items()
-            if not hits or hits[-1] < now - self._windows.get(k, 3600)
-        ]
-        for k in stale_keys:
-            del self._hits[k]
-            self._windows.pop(k, None)
+        Sliding window via a sorted set: each hit is a member scored by its
+        own timestamp. ZREMRANGEBYSCORE prunes anything older than the
+        window before counting, so the semantics match the old in-memory
+        implementation exactly. The key expires on its own (window_seconds),
+        so there's no separate cleanup pass needed.
+        """
+        redis = get_redis()
+        if redis is None:
+            return True, 0
 
-    def check(self, key: str, max_requests: int, window_seconds: int) -> tuple[bool, int]:
-        """Returns (allowed, retry_after_seconds). retry_after is 0 if allowed."""
         now = time.time()
-        self._windows[key] = max(self._windows.get(key, 0), window_seconds)
-        self._maybe_cleanup(now)
         cutoff = now - window_seconds
-        hits = self._hits[key]
-        self._hits[key] = [t for t in hits if t > cutoff]
-        if len(self._hits[key]) >= max_requests:
-            # Calculate how long until the oldest hit expires
-            oldest = self._hits[key][0] if self._hits[key] else now
-            retry_after = int(oldest + window_seconds - now) + 1
+        zkey = f"rl:{key}"
+
+        await redis.zremrangebyscore(zkey, 0, cutoff)
+        count = await redis.zcard(zkey)
+
+        if count >= max_requests:
+            oldest = await redis.zrange(zkey, 0, 0, withscores=True)
+            oldest_ts = oldest[0][1] if oldest else now
+            retry_after = int(oldest_ts + window_seconds - now) + 1
             return False, max(retry_after, 1)
-        self._hits[key].append(now)
+
+        pipe = redis.pipeline()
+        pipe.zadd(zkey, {str(uuid.uuid4()): now})
+        pipe.expire(zkey, window_seconds)
+        await pipe.execute()
         return True, 0
 
 
@@ -352,7 +344,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if ip_limit:
             max_req, window = ip_limit
             ip_key = f"ip:{ip}:{path}"
-            allowed, retry_after = rate_store.check(ip_key, max_req, window)
+            allowed, retry_after = await rate_store.check(ip_key, max_req, window)
             if not allowed:
                 asyncio.create_task(log_security_alert(
                     alert_type="rate_limit",
@@ -376,7 +368,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 if device_id:
                     max_req, window = device_limit
                     dev_key = f"dev:{device_id}:{path}"
-                    allowed, retry_after = rate_store.check(dev_key, max_req, window)
+                    allowed, retry_after = await rate_store.check(dev_key, max_req, window)
                     if not allowed:
                         asyncio.create_task(log_security_alert(
                             alert_type="rate_limit",
