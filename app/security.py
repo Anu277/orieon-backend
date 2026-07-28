@@ -11,10 +11,14 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+import logging
+
 from .config import settings as app_settings
 from .database import async_session
 from .models import SecurityAlert
 from .redis_client import get_redis
+
+logger = logging.getLogger("orieon.security")
 
 
 # ── Rate limiter (Redis sorted-set sliding window, shared across instances) ──
@@ -38,20 +42,28 @@ class RateLimitStore:
         cutoff = now - window_seconds
         zkey = f"rl:{key}"
 
-        await redis.zremrangebyscore(zkey, 0, cutoff)
-        count = await redis.zcard(zkey)
+        try:
+            await redis.zremrangebyscore(zkey, 0, cutoff)
+            count = await redis.zcard(zkey)
 
-        if count >= max_requests:
-            oldest = await redis.zrange(zkey, 0, 0, withscores=True)
-            oldest_ts = oldest[0][1] if oldest else now
-            retry_after = int(oldest_ts + window_seconds - now) + 1
-            return False, max(retry_after, 1)
+            if count >= max_requests:
+                oldest = await redis.zrange(zkey, 0, 0, withscores=True)
+                oldest_ts = oldest[0][1] if oldest else now
+                retry_after = int(oldest_ts + window_seconds - now) + 1
+                return False, max(retry_after, 1)
 
-        pipe = redis.pipeline()
-        pipe.zadd(zkey, {str(uuid.uuid4()): now})
-        pipe.expire(zkey, window_seconds)
-        await pipe.execute()
-        return True, 0
+            pipe = redis.pipeline()
+            pipe.zadd(zkey, {str(uuid.uuid4()): now})
+            pipe.expire(zkey, window_seconds)
+            await pipe.execute()
+            return True, 0
+        except Exception:
+            # Redis reachable-but-broken (e.g. connection reset by Upstash idle
+            # timeout) — this gate runs on nearly every request, so failing
+            # open (allow) here matches "REDIS_URL not configured" behavior
+            # rather than 500-ing every rate-limited endpoint in the app.
+            logger.warning("[ratelimit] Redis error, failing open (allow)", exc_info=True)
+            return True, 0
 
 
 rate_store = RateLimitStore()

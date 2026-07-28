@@ -71,8 +71,11 @@ _local_plans_cache: Optional[dict] = None
 async def get_plans_cache() -> Optional[dict]:
     redis = get_redis()
     if redis is not None:
-        raw = await redis.get(_PLANS_CACHE_KEY)
-        return json.loads(raw) if raw is not None else None
+        try:
+            raw = await redis.get(_PLANS_CACHE_KEY)
+            return json.loads(raw) if raw is not None else None
+        except Exception:
+            logger.warning("[plans] Redis error, falling back to local cache", exc_info=True)
     return _local_plans_cache
 
 
@@ -80,10 +83,13 @@ async def set_plans_cache(cache: dict) -> None:
     global _local_plans_cache
     redis = get_redis()
     if redis is not None:
-        # No TTL — this cache is invalidated explicitly on pricing changes,
-        # not time-based, matching the original in-memory behavior.
-        await redis.set(_PLANS_CACHE_KEY, json.dumps(cache))
-        return
+        try:
+            # No TTL — this cache is invalidated explicitly on pricing changes,
+            # not time-based, matching the original in-memory behavior.
+            await redis.set(_PLANS_CACHE_KEY, json.dumps(cache))
+            return
+        except Exception:
+            logger.warning("[plans] Redis write failed, using local cache fallback", exc_info=True)
     _local_plans_cache = cache
 
 
@@ -92,7 +98,10 @@ async def invalidate_plans_cache() -> None:
     _local_plans_cache = None
     redis = get_redis()
     if redis is not None:
-        await redis.delete(_PLANS_CACHE_KEY)
+        try:
+            await redis.delete(_PLANS_CACHE_KEY)
+        except Exception:
+            logger.warning("[plans] Redis error during cache invalidation", exc_info=True)
 
 
 async def build_plans_cache(india_monthly: int, india_yearly: int, india_features: str = "", india_monthly_name: str = "Premium - Monthly", india_yearly_name: str = "Premium - Yearly", free_trial_days: int = 7, free_features: str = "", payment_mode: str = "paid") -> dict:

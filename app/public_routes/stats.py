@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import time as _time
 from datetime import datetime, timezone
 
@@ -17,6 +18,7 @@ from ..rate_limit_helper import require_rate_limit
 from ..redis_client import get_redis
 
 router = APIRouter()
+logger = logging.getLogger("orieon.stats")
 
 # ── Stats cache (Redis, falls back to local dict without REDIS_URL) ─────────
 _STATS_CACHE_KEY = "cache:stats"
@@ -31,7 +33,10 @@ async def invalidate_stats_cache() -> None:
     _local_stats_cache = None
     redis = get_redis()
     if redis is not None:
-        await redis.delete(_STATS_CACHE_KEY)
+        try:
+            await redis.delete(_STATS_CACHE_KEY)
+        except Exception:
+            logger.warning("[stats] Redis error during cache invalidation", exc_info=True)
 
 
 async def _compute_stats() -> dict:
@@ -111,12 +116,18 @@ async def public_stats(request: Request):
 
     redis = get_redis()
     if redis is not None:
-        cached = await redis.get(_STATS_CACHE_KEY)
-        if cached is not None:
-            return json.loads(cached)
-        fresh = await _compute_stats()
-        await redis.set(_STATS_CACHE_KEY, json.dumps(fresh), ex=_STATS_TTL)
-        return fresh
+        try:
+            cached = await redis.get(_STATS_CACHE_KEY)
+            if cached is not None:
+                return json.loads(cached)
+            fresh = await _compute_stats()
+            await redis.set(_STATS_CACHE_KEY, json.dumps(fresh), ex=_STATS_TTL)
+            return fresh
+        except Exception:
+            # Redis reachable-but-broken (e.g. connection reset by Upstash idle
+            # timeout) — treat exactly like "Redis not configured" rather than
+            # letting the request 500. Falls through to the local-dict path.
+            logger.warning("[stats] Redis error, falling back to local cache", exc_info=True)
 
     global _local_stats_cache, _local_stats_cache_at
     now = _time.time()
@@ -167,13 +178,19 @@ async def record_visit(request: Request, background_tasks: BackgroundTasks):
     ip_hash = hashlib.sha256(ip.encode()).hexdigest()
 
     redis = get_redis()
+    redis_ok = False
     if redis is not None:
-        seen_key = f"visitseen:{ip_hash}"
-        # SET ... NX returns None if the key already existed — that's our "already seen" signal
-        was_set = await redis.set(seen_key, "1", ex=_VISIT_DEDUP_TTL, nx=True)
-        if not was_set:
-            return {"status": "ok"}
-    else:
+        try:
+            seen_key = f"visitseen:{ip_hash}"
+            # SET ... NX returns None if the key already existed — that's our "already seen" signal
+            was_set = await redis.set(seen_key, "1", ex=_VISIT_DEDUP_TTL, nx=True)
+            redis_ok = True
+            if not was_set:
+                return {"status": "ok"}
+        except Exception:
+            logger.warning("[visit] Redis error, falling back to local dedup", exc_info=True)
+
+    if not redis_ok:
         now_ts = _time.time()
         if ip_hash in _local_visit_seen and (now_ts - _local_visit_seen[ip_hash]) < _VISIT_DEDUP_TTL:
             return {"status": "ok"}

@@ -43,12 +43,19 @@ _PAYMENT_QUEUE_TTL = 60  # seconds — self-cleans if nobody ever BLPOPs (tab cl
 async def _notify_payment(user_id: str, payload: dict):
     redis = get_redis()
     if redis is not None:
-        key = f"payment:{user_id}"
-        pipe = redis.pipeline()
-        pipe.rpush(key, json.dumps(payload))
-        pipe.expire(key, _PAYMENT_QUEUE_TTL)
-        await pipe.execute()
-        return
+        try:
+            key = f"payment:{user_id}"
+            pipe = redis.pipeline()
+            pipe.rpush(key, json.dumps(payload))
+            pipe.expire(key, _PAYMENT_QUEUE_TTL)
+            await pipe.execute()
+            return
+        except Exception:
+            # Redis unreachable — the SSE stream's own BLPOP will degrade to
+            # keepalive and the frontend's poll-based fallback still catches
+            # the completed payment; don't let this raise into the
+            # webhook/verify caller (a paid transaction must still succeed).
+            logger.warning(f"[payment-notify] Redis error notifying user={user_id}", exc_info=True)
     q = _local_payment_queues.get(str(user_id))
     if q:
         q.put_nowait(payload)

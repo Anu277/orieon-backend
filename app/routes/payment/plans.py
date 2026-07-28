@@ -98,12 +98,17 @@ async def get_paddle_prices() -> list[dict]:
     India/Razorpay only). Returns a list of plan-shaped dicts."""
     import time
     redis = get_redis()
+    redis_ok = redis is not None
 
-    if redis is not None:
-        cached = await redis.get(_PADDLE_PRICES_FRESH_KEY)
-        if cached is not None:
-            return json.loads(cached)
-    else:
+    if redis_ok:
+        try:
+            cached = await redis.get(_PADDLE_PRICES_FRESH_KEY)
+            if cached is not None:
+                return json.loads(cached)
+        except Exception:
+            logger.warning("[paddle-prices] Redis error, falling back to local cache", exc_info=True)
+            redis_ok = False
+    if not redis_ok:
         now = time.monotonic()
         if _local_paddle_prices_cache["data"] is not None and (now - _local_paddle_prices_cache["fetched_at"]) < _PADDLE_PRICES_CACHE_TTL:
             return _local_paddle_prices_cache["data"]
@@ -112,9 +117,12 @@ async def get_paddle_prices() -> list[dict]:
         resp = await paddle_request("GET", "/prices", params={"status": "active", "include": "product"})
     except HTTPException:
         # Paddle unreachable — serve stale cache if we have one, else empty
-        if redis is not None:
-            stale = await redis.get(_PADDLE_PRICES_STALE_KEY)
-            return json.loads(stale) if stale is not None else []
+        if redis_ok:
+            try:
+                stale = await redis.get(_PADDLE_PRICES_STALE_KEY)
+                return json.loads(stale) if stale is not None else []
+            except Exception:
+                logger.warning("[paddle-prices] Redis also unreachable while serving stale fallback", exc_info=True)
         return _local_paddle_prices_cache["data"] or []
 
     plans = []
@@ -143,13 +151,18 @@ async def get_paddle_prices() -> list[dict]:
         })
     plans.sort(key=lambda p: p["duration_days"])
 
-    if redis is not None:
-        serialized = json.dumps(plans)
-        pipe = redis.pipeline()
-        pipe.set(_PADDLE_PRICES_FRESH_KEY, serialized, ex=_PADDLE_PRICES_CACHE_TTL)
-        pipe.set(_PADDLE_PRICES_STALE_KEY, serialized)  # no TTL — last known good
-        await pipe.execute()
-    else:
+    wrote_to_redis = False
+    if redis_ok:
+        try:
+            serialized = json.dumps(plans)
+            pipe = redis.pipeline()
+            pipe.set(_PADDLE_PRICES_FRESH_KEY, serialized, ex=_PADDLE_PRICES_CACHE_TTL)
+            pipe.set(_PADDLE_PRICES_STALE_KEY, serialized)  # no TTL — last known good
+            await pipe.execute()
+            wrote_to_redis = True
+        except Exception:
+            logger.warning("[paddle-prices] Redis write failed, using local cache fallback", exc_info=True)
+    if not wrote_to_redis:
         _local_paddle_prices_cache["data"] = plans
         _local_paddle_prices_cache["fetched_at"] = time.monotonic()
     return plans

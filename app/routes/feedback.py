@@ -1,5 +1,6 @@
 """Feedback route: review submission from Orieon desktop app."""
 
+import logging
 import re
 from datetime import datetime, timezone
 
@@ -18,6 +19,7 @@ from ..redis_client import get_redis
 from ..security import log_security_alert
 
 router = APIRouter(prefix="/api/feedback", tags=["feedback"])
+logger = logging.getLogger("orieon.feedback")
 
 # Device ID format: alphanumeric + hyphens, 8-128 chars (covers HWIDs, UUIDs, etc.)
 DEVICE_ID_RE = re.compile(r'^[a-zA-Z0-9\-]{8,128}$')
@@ -234,12 +236,20 @@ async def get_reviews(
 
     redis = get_redis()
     fresh_key, stale_key = _reviews_cache_keys(page, per_page)
+    redis_ok = redis is not None
 
-    if redis is not None:
-        cached_fresh = await redis.get(fresh_key)
-        if cached_fresh is not None:
-            return _json.loads(cached_fresh)
-    else:
+    if redis_ok:
+        try:
+            cached_fresh = await redis.get(fresh_key)
+            if cached_fresh is not None:
+                return _json.loads(cached_fresh)
+        except Exception:
+            # Redis reachable-but-broken (e.g. connection reset by Upstash idle
+            # timeout) — fall through to the local-dict path exactly like
+            # "Redis not configured", instead of letting this 500.
+            redis_ok = False
+
+    if not redis_ok:
         local_cached = _local_reviews_cache.get(cache_key)
         if local_cached and (_time.time() - local_cached[0]) < _REVIEWS_CACHE_TTL:
             return local_cached[1]
@@ -289,25 +299,36 @@ async def get_reviews(
                 for r in rows
             ],
         }
+        wrote_to_redis = False
         if redis is not None:
-            serialized = _json.dumps(response)
-            pipe = redis.pipeline()
-            pipe.set(fresh_key, serialized, ex=_REVIEWS_CACHE_TTL)
-            pipe.set(stale_key, serialized)  # no TTL — last known good
-            await pipe.execute()
-        else:
+            try:
+                serialized = _json.dumps(response)
+                pipe = redis.pipeline()
+                pipe.set(fresh_key, serialized, ex=_REVIEWS_CACHE_TTL)
+                pipe.set(stale_key, serialized)  # no TTL — last known good
+                await pipe.execute()
+                wrote_to_redis = True
+            except Exception:
+                # Redis write failed but we already have a good DB response —
+                # don't let a broken cache write turn a successful request into
+                # a 500. Fall back to the local dict so at least this instance
+                # has something to serve next time.
+                logger.warning("[reviews] Redis write failed, using local cache fallback", exc_info=True)
+        if not wrote_to_redis:
             _local_reviews_cache[cache_key] = (_time.time(), response)
         return response
     except Exception:
         # DB unreachable — serve stale cache if we have any, rather than a hard error.
         if redis is not None:
-            stale = await redis.get(stale_key)
-            if stale is not None:
-                return _json.loads(stale)
-        else:
-            local_cached = _local_reviews_cache.get(cache_key)
-            if local_cached:
-                return local_cached[1]
+            try:
+                stale = await redis.get(stale_key)
+                if stale is not None:
+                    return _json.loads(stale)
+            except Exception:
+                logger.warning("[reviews] Redis also unreachable while serving stale fallback", exc_info=True)
+        local_cached = _local_reviews_cache.get(cache_key)
+        if local_cached:
+            return local_cached[1]
         raise
 
 

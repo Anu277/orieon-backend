@@ -1,6 +1,7 @@
 """Public site-content + plans endpoint for the frontend website, with cache."""
 
 import json
+import logging
 
 from fastapi import APIRouter
 from sqlalchemy import select as sa_select
@@ -10,6 +11,7 @@ from ..models import Plan, SiteContent
 from ..redis_client import get_redis
 
 router = APIRouter()
+logger = logging.getLogger("orieon.site_content")
 
 # ── Site-content + plans cache (Redis, falls back to local dict) ────────────
 # Populated on first request, invalidated explicitly when admin updates plans/content
@@ -22,7 +24,10 @@ async def invalidate_site_content_cache() -> None:
     _local_site_content_cache = None
     redis = get_redis()
     if redis is not None:
-        await redis.delete(_SITE_CONTENT_CACHE_KEY)
+        try:
+            await redis.delete(_SITE_CONTENT_CACHE_KEY)
+        except Exception:
+            logger.warning("[site_content] Redis error during cache invalidation", exc_info=True)
 
 
 @router.get("/api/site-content")
@@ -30,12 +35,17 @@ async def public_site_content():
     """Public endpoint — returns all site content + plans for the frontend website. No auth required."""
     global _local_site_content_cache
     redis = get_redis()
+    redis_ok = redis is not None
 
-    if redis is not None:
-        cached = await redis.get(_SITE_CONTENT_CACHE_KEY)
-        if cached is not None:
-            return json.loads(cached)
-    elif _local_site_content_cache is not None:
+    if redis_ok:
+        try:
+            cached = await redis.get(_SITE_CONTENT_CACHE_KEY)
+            if cached is not None:
+                return json.loads(cached)
+        except Exception:
+            logger.warning("[site_content] Redis error, falling back to local cache", exc_info=True)
+            redis_ok = False
+    if not redis_ok and _local_site_content_cache is not None:
         return _local_site_content_cache
 
     async with async_session() as db:
@@ -60,8 +70,13 @@ async def public_site_content():
         ]
 
         result_payload = {"content": content, "plans": plans}
-        if redis is not None:
-            await redis.set(_SITE_CONTENT_CACHE_KEY, json.dumps(result_payload))
-        else:
+        wrote_to_redis = False
+        if redis_ok:
+            try:
+                await redis.set(_SITE_CONTENT_CACHE_KEY, json.dumps(result_payload))
+                wrote_to_redis = True
+            except Exception:
+                logger.warning("[site_content] Redis write failed, using local cache fallback", exc_info=True)
+        if not wrote_to_redis:
             _local_site_content_cache = result_payload
         return result_payload

@@ -92,13 +92,20 @@ async def _log_failed_admin_auth(ip: str, reason: str):
     from .security import log_security_alert
 
     redis = get_redis()
+    redis_ok = False
     if redis is not None:
-        # SET NX EX: only succeeds (returns truthy) if the key didn't already
-        # exist, so this is an atomic "haven't alerted for this IP recently" check.
-        acquired = await redis.set(f"admincooldown:{ip}", "1", ex=_ADMIN_AUTH_FAIL_COOLDOWN_S, nx=True)
-        if not acquired:
-            return
-    else:
+        try:
+            # SET NX EX: only succeeds (returns truthy) if the key didn't already
+            # exist, so this is an atomic "haven't alerted for this IP recently" check.
+            acquired = await redis.set(f"admincooldown:{ip}", "1", ex=_ADMIN_AUTH_FAIL_COOLDOWN_S, nx=True)
+            redis_ok = True
+            if not acquired:
+                return
+        except Exception:
+            import logging
+            logging.getLogger("orieon.deps").warning("[admin-cooldown] Redis error, falling back to local cooldown", exc_info=True)
+
+    if not redis_ok:
         now = time.monotonic()
         if now - _local_admin_auth_fail_cooldown.get(ip, 0) < _ADMIN_AUTH_FAIL_COOLDOWN_S:
             return
