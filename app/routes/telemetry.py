@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config import settings as app_settings
-from ..database import get_db
+from ..database import get_db, async_session
 from ..deps import get_current_user
 from ..models import BenchmarkResult, Notification, NotificationRead, Telemetry, User
 from ..rate_limit_helper import require_rate_limit
@@ -101,7 +101,7 @@ class BenchmarkRequest(BaseModel):
 
 
 @router.post("/ping")
-async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(get_db)):
+async def ping(body: PingRequest, request: Request):
     now = datetime.now(timezone.utc)
 
     ping_key = body.hardware_id or (request.client.host if request.client else "unknown")
@@ -115,7 +115,13 @@ async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(g
         except ValueError:
             pass
 
-    # Geo lookup on every app_start ping (not just signup)
+    # Geo lookup on every app_start ping (not just signup) — done BEFORE opening
+    # a DB session (no `Depends(get_db)` on this route anymore). This is the
+    # highest-traffic endpoint in the backend (fires on every desktop app
+    # launch), and geolocate_ip is an external HTTP call that can take a few
+    # seconds; holding a pooled DB connection open for the whole call caused
+    # QueuePool exhaustion for unrelated requests under load (same root cause
+    # as the /api/visit fix in public_routes/stats.py).
     ip = request.client.host if request.client else ""
     geo = {}
     if body.event == "app_start" and ip:
@@ -125,111 +131,112 @@ async def ping(body: PingRequest, request: Request, db: AsyncSession = Depends(g
         except Exception:  # nosec B110
             pass
 
-    # Verify user exists before linking telemetry (prevents FK violation on stale user_id)
-    resolved_user_id = None
-    if body.user_id:
-        exists = await db.get(User, body.user_id)
-        if exists:
-            resolved_user_id = body.user_id
+    async with async_session() as db:
+        # Verify user exists before linking telemetry (prevents FK violation on stale user_id)
+        resolved_user_id = None
+        if body.user_id:
+            exists = await db.get(User, body.user_id)
+            if exists:
+                resolved_user_id = body.user_id
 
-    # Record telemetry event with geo data
-    event = Telemetry(
-        user_id=resolved_user_id,
-        hardware_id=body.hardware_id,
-        event_type=body.event,
-        payload={
-            "app_version": body.app_version,
-            "system": body.system.model_dump(),
-            "geo": geo if geo else None,
-        },
-        client_date=client_date,
-        ip_address=ip,
-    )
-    db.add(event)
+        # Record telemetry event with geo data
+        event = Telemetry(
+            user_id=resolved_user_id,
+            hardware_id=body.hardware_id,
+            event_type=body.event,
+            payload={
+                "app_version": body.app_version,
+                "system": body.system.model_dump(),
+                "geo": geo if geo else None,
+            },
+            client_date=client_date,
+            ip_address=ip,
+        )
+        db.add(event)
 
-    # Update user geo on every app_start (keeps location fresh)
-    if body.event == "app_start" and body.user_id and geo:
-        user_for_geo = await db.get(User, body.user_id)
-        if user_for_geo:
-            if geo.get("country_code"):
-                user_for_geo.geo_country = geo["country_code"]
-            if geo.get("city"):
-                user_for_geo.geo_city = geo["city"]
+        # Update user geo on every app_start (keeps location fresh)
+        if body.event == "app_start" and body.user_id and geo:
+            user_for_geo = await db.get(User, body.user_id)
+            if user_for_geo:
+                if geo.get("country_code"):
+                    user_for_geo.geo_country = geo["country_code"]
+                if geo.get("city"):
+                    user_for_geo.geo_city = geo["city"]
 
-    # Update last_login — only if the request includes a valid session token
-    # This prevents arbitrary user_id from updating other users' timestamps
-    if body.user_id:
-        auth_header = request.headers.get("authorization", "")
-        if auth_header.startswith("Bearer "):
-            from ..license_utils import verify_session_token
-            claims = verify_session_token(auth_header[7:])
-            if claims and claims.get("sub") == body.user_id:
-                user = await db.get(User, body.user_id)
-                if user:
-                    user.last_login = now
-                    if user.first_login is None:
-                        user.first_login = now
+        # Update last_login — only if the request includes a valid session token
+        # This prevents arbitrary user_id from updating other users' timestamps
+        if body.user_id:
+            auth_header = request.headers.get("authorization", "")
+            if auth_header.startswith("Bearer "):
+                from ..license_utils import verify_session_token
+                claims = verify_session_token(auth_header[7:])
+                if claims and claims.get("sub") == body.user_id:
+                    user = await db.get(User, body.user_id)
+                    if user:
+                        user.last_login = now
+                        if user.first_login is None:
+                            user.first_login = now
 
-    await db.commit()
+        await db.commit()
 
-    # Fetch pending notifications for this user
-    notifications = []
-    notif_query = select(Notification).where(
-        Notification.target.in_(["all"]),
-    )
-    if body.user_id:
-        # Also include user-specific notifications
+        # Fetch pending notifications for this user
+        notifications = []
         notif_query = select(Notification).where(
-            (Notification.target == "all")
-            | (
-                (Notification.target == "specific_user")
-                & (Notification.target_user_id == body.user_id)
+            Notification.target.in_(["all"]),
+        )
+        if body.user_id:
+            # Also include user-specific notifications
+            notif_query = select(Notification).where(
+                (Notification.target == "all")
+                | (
+                    (Notification.target == "specific_user")
+                    & (Notification.target_user_id == body.user_id)
+                )
             )
+
+        # Only non-expired and past send_after delay
+        notif_query = notif_query.where(
+            (Notification.expires_at == None) | (Notification.expires_at > now)
+        ).where(
+            (Notification.send_after == None) | (Notification.send_after <= now)
         )
 
-    # Only non-expired and past send_after delay
-    notif_query = notif_query.where(
-        (Notification.expires_at == None) | (Notification.expires_at > now)
-    ).where(
-        (Notification.send_after == None) | (Notification.send_after <= now)
-    )
+        result = await db.execute(notif_query.order_by(Notification.created_at.desc()).limit(20))
+        all_notifs = result.scalars().all()
 
-    result = await db.execute(notif_query.order_by(Notification.created_at.desc()).limit(20))
-    all_notifs = result.scalars().all()
-
-    # Get read status for this device
-    read_ids: set[str] = set()
-    if body.hardware_id and all_notifs:
-        notif_ids = [n.id for n in all_notifs]
-        read_result = await db.execute(
-            select(NotificationRead.notification_id).where(
-                NotificationRead.device_id == body.hardware_id,
-                NotificationRead.notification_id.in_(notif_ids),
+        # Get read status for this device
+        read_ids: set[str] = set()
+        if body.hardware_id and all_notifs:
+            notif_ids = [n.id for n in all_notifs]
+            read_result = await db.execute(
+                select(NotificationRead.notification_id).where(
+                    NotificationRead.device_id == body.hardware_id,
+                    NotificationRead.notification_id.in_(notif_ids),
+                )
             )
-        )
-        read_ids = {str(r) for r in read_result.scalars().all()}
+            read_ids = {str(r) for r in read_result.scalars().all()}
 
-    for n in all_notifs:
-        notifications.append({
-            "id": str(n.id),
-            "title": n.title,
-            "message": n.message,
-            "type": n.type,
-            "created_at": n.created_at.isoformat() if n.created_at else "",
-            "read": str(n.id) in read_ids,
-        })
+        for n in all_notifs:
+            notifications.append({
+                "id": str(n.id),
+                "title": n.title,
+                "message": n.message,
+                "type": n.type,
+                "created_at": n.created_at.isoformat() if n.created_at else "",
+                "read": str(n.id) in read_ids,
+            })
 
-    # Cleanup: delete read notifications older than 30 days for this device
-    if body.hardware_id:
-        cutoff_30d = now - timedelta(days=30)
-        await db.execute(
-            sql_delete(NotificationRead).where(
-                NotificationRead.device_id == body.hardware_id,
-                NotificationRead.read_at < cutoff_30d,
+        # Cleanup: delete read notifications older than 30 days for this device
+        if body.hardware_id:
+            cutoff_30d = now - timedelta(days=30)
+            await db.execute(
+                sql_delete(NotificationRead).where(
+                    NotificationRead.device_id == body.hardware_id,
+                    NotificationRead.read_at < cutoff_30d,
+                )
             )
-        )
 
-    await db.commit()
+        await db.commit()
 
     return {
         "ok": True,

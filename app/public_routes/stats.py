@@ -146,6 +146,24 @@ async def _write_visit(ip: str, ip_hash: str) -> None:
     from ..geo import geolocate_ip
 
     now = datetime.now(timezone.utc)
+
+    # Resolve geo BEFORE opening the DB session — ip-api.com/ipinfo.io calls
+    # take up to ~3s+ each. Doing this inside `async with async_session()`
+    # held a pooled connection open for the entire external HTTP round trip,
+    # so a burst of concurrent unique visitors could exhaust the pool
+    # (QueuePool limit of size 10 overflow 10 reached) well before any of
+    # them reached the fast, actual DB write.
+    geo_country: str | None = None
+    async with async_session() as db:
+        existing = (await db.execute(
+            sa_select(SiteVisit).where(SiteVisit.ip_hash == ip_hash)
+        )).scalar_one_or_none()
+        needs_geo = existing is None or not existing.country
+
+    if needs_geo:
+        geo = await geolocate_ip(ip)
+        geo_country = geo.get("country_code", "")
+
     async with async_session() as db:
         existing = (await db.execute(
             sa_select(SiteVisit).where(SiteVisit.ip_hash == ip_hash)
@@ -154,13 +172,10 @@ async def _write_visit(ip: str, ip_hash: str) -> None:
         if existing:
             existing.visit_count += 1
             existing.last_seen = now
-            # Fill country if missing
-            if not existing.country:
-                geo = await geolocate_ip(ip)
-                existing.country = geo.get("country_code", "")
+            if not existing.country and geo_country:
+                existing.country = geo_country
         else:
-            geo = await geolocate_ip(ip)
-            db.add(SiteVisit(ip_hash=ip_hash, visit_count=1, country=geo.get("country_code", ""), first_seen=now, last_seen=now))
+            db.add(SiteVisit(ip_hash=ip_hash, visit_count=1, country=geo_country or "", first_seen=now, last_seen=now))
 
         await db.commit()
 
