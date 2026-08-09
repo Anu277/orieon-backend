@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
-from ...database import get_db
+from ...database import get_db, async_session
 from ...db_concurrency import db_write_slot
 from ...deps import get_current_user
 from ...geo import get_client_ip
@@ -67,7 +67,7 @@ def verify_paddle_webhook(body: bytes, sig_header: str) -> dict:
 # ── Paddle: create checkout ───────────────────────────────────────────────────
 
 @router.post("/paddle/create-checkout")
-async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(get_db)):
+async def paddle_create_checkout(request: Request):
     """Create a Paddle checkout URL for non-India users."""
     if settings.MAINTENANCE_MODE:
         raise HTTPException(status_code=503, detail="Payments are temporarily unavailable. Please try again shortly.")
@@ -92,71 +92,83 @@ async def paddle_create_checkout(request: Request, db: AsyncSession = Depends(ge
         raise HTTPException(400, "Invalid user_id format")
 
     async with db_write_slot():
-        return await _paddle_create_checkout_impl(request, db, user_id, plan_key, paddle_plan)
+        return await _paddle_create_checkout_impl(request, user_id, plan_key, paddle_plan)
 
 
-async def _paddle_create_checkout_impl(request: Request, db: AsyncSession, user_id: str, plan_key: str, paddle_plan: dict):
-    recent_token = await db.execute(
-        select(CheckoutToken).where(
-            CheckoutToken.user_id == user_id,
-            CheckoutToken.used == True,
-            CheckoutToken.created_at > datetime.now(timezone.utc) - CHECKOUT_TOKEN_TTL,
-        ).order_by(CheckoutToken.created_at.desc())
-    )
-    checkout_token = recent_token.scalars().first()
-    if not checkout_token:
-        raise HTTPException(403, "No valid checkout session")
-
-    user = await db.get(User, user_id)
-    if not user:
-        raise HTTPException(404, "User not found")
-
-    # Prevent double-paying: block if the user already holds an active premium
-    # license (same guard as the Razorpay path).
-    await _guard_no_active_premium(db, user)
-
+async def _paddle_create_checkout_impl(request: Request, user_id: str, plan_key: str, paddle_plan: dict):
     ip = get_client_ip(request)
+    # Geo resolution is an external HTTP call — resolve before opening any DB
+    # session (see the paddle_request note below for why this matters).
     geo = await _resolve_geo(request)
     if geo.get("country_code", "").upper() == "IN" and not geo.get("is_vpn", False):
         raise HTTPException(400, "Paddle is not the payment provider for your region")
 
-    # plan_key is the Paddle price ID itself — no separate mapping needed,
-    # Paddle's catalog is the single source of truth for international plans.
-    price_id = plan_key
-    amount = paddle_plan["amount"]
+    async with async_session() as db:
+        recent_token = await db.execute(
+            select(CheckoutToken).where(
+                CheckoutToken.user_id == user_id,
+                CheckoutToken.used == True,
+                CheckoutToken.created_at > datetime.now(timezone.utc) - CHECKOUT_TOKEN_TTL,
+            ).order_by(CheckoutToken.created_at.desc())
+        )
+        checkout_token = recent_token.scalars().first()
+        if not checkout_token:
+            raise HTTPException(403, "No valid checkout session")
 
+        user = await db.get(User, user_id)
+        if not user:
+            raise HTTPException(404, "User not found")
+
+        # Prevent double-paying: block if the user already holds an active premium
+        # license (same guard as the Razorpay path).
+        await _guard_no_active_premium(db, user)
+
+        # plan_key is the Paddle price ID itself — no separate mapping needed,
+        # Paddle's catalog is the single source of truth for international plans.
+        price_id = plan_key
+        amount = paddle_plan["amount"]
+
+        hw_id = checkout_token.device_id
+        if not hw_id:
+            dev_result = await db.execute(
+                select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
+            )
+            device = dev_result.scalar_one_or_none()
+            hw_id = device.hardware_id if device else ""
+
+        user_email = user.email
+        user_name = user.name or ""
+
+    # paddle_request is an external HTTP call to Paddle's API — done here,
+    # with no DB session open. Previously this ran with `db` (opened via
+    # Depends(get_db) for the whole request) held open for the entire round
+    # trip, exhausting the QueuePool under concurrent checkouts (same root
+    # cause fixed in razorpay.py's create_checkout_order).
     checkout_data = await paddle_request("POST", "/transactions", {
         "items": [{"price_id": price_id, "quantity": 1}],
-        "customer": {"email": user.email},
+        "customer": {"email": user_email},
         "custom_data": {"user_id": user_id, "plan": plan_key},
         "checkout": {"url": "https://orieon.in/payment-success"},
     })
 
     logger.info(f"Paddle transaction response: {checkout_data}")
     checkout_url = checkout_data["data"]["checkout"]["url"]
-
-    hw_id = checkout_token.device_id
-    if not hw_id:
-        dev_result = await db.execute(
-            select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
-        )
-        device = dev_result.scalar_one_or_none()
-        hw_id = device.hardware_id if device else ""
-
     txn_id = checkout_data["data"]["id"]
-    payment = Payment(
-        user_id=user.id, user_email=user.email, hardware_id=hw_id,
-        paddle_transaction_id=txn_id,
-        paddle_price_id=price_id,
-        plan=plan_key, amount=amount, currency=paddle_plan["currency"],
-        status="created", ip_address=ip,
-        payment_provider="paddle",
-        buyer_name=user.name or "",
-        buyer_country=geo.get("country_code", ""),
-        buyer_city=geo.get("city", ""),
-    )
-    db.add(payment)
-    await db.commit()
+
+    async with async_session() as db:
+        payment = Payment(
+            user_id=user_id, user_email=user_email, hardware_id=hw_id,
+            paddle_transaction_id=txn_id,
+            paddle_price_id=price_id,
+            plan=plan_key, amount=amount, currency=paddle_plan["currency"],
+            status="created", ip_address=ip,
+            payment_provider="paddle",
+            buyer_name=user_name,
+            buyer_country=geo.get("country_code", ""),
+            buyer_city=geo.get("city", ""),
+        )
+        db.add(payment)
+        await db.commit()
 
     return {"url": checkout_url, "transaction_id": txn_id}
 
@@ -185,7 +197,6 @@ async def paddle_latest_pending(
 @router.post("/paddle/verify-transaction")
 async def paddle_verify_transaction(
     request: Request,
-    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Poll Paddle directly to check if a transaction completed — fallback if webhook fails."""
@@ -195,31 +206,40 @@ async def paddle_verify_transaction(
         raise HTTPException(400, "Missing transaction_id")
 
     async with db_write_slot():
-        return await _paddle_verify_transaction_impl(txn_id, db, current_user)
+        return await _paddle_verify_transaction_impl(txn_id, current_user)
 
 
-async def _paddle_verify_transaction_impl(txn_id: str, db: AsyncSession, current_user: User):
-    # Already processed via webhook? Use row lock to prevent race condition
-    existing = await db.execute(
-        select(ActivationCode).where(ActivationCode.payment_id == txn_id).with_for_update()
-    )
-    if existing.scalar_one_or_none():
-        lic_result = await db.execute(
-            select(License)
-            .where(License.user_id == current_user.id, License.is_revoked == False)
-            .order_by(License.issued_at.desc())
+async def _paddle_verify_transaction_impl(txn_id: str, current_user: User):
+    # Already processed via webhook? Use row lock to prevent race condition.
+    # This check + the Paddle API call below used to run inside the SAME
+    # open session — meaning the row-level lock on ActivationCode stayed
+    # held for the entire external HTTP round trip to Paddle, serializing
+    # any other verify attempt for the same payment AND tying up a pooled
+    # connection the whole time. Now the lock is only held for the quick
+    # existence check; it's released before the external call happens.
+    async with async_session() as db:
+        existing = await db.execute(
+            select(ActivationCode).where(ActivationCode.payment_id == txn_id).with_for_update()
         )
-        lic = lic_result.scalars().first()
-        if lic:
-            return {
-                "status": "already_activated",
-                "has_license": True,
-                "tier": lic.tier,
-                "license_key": lic.license_key,
-                "expires_at": lic.expires_at.isoformat(),
-            }
+        already_processed = existing.scalar_one_or_none() is not None
 
-    # Fetch from Paddle API
+        if already_processed:
+            lic_result = await db.execute(
+                select(License)
+                .where(License.user_id == current_user.id, License.is_revoked == False)
+                .order_by(License.issued_at.desc())
+            )
+            lic = lic_result.scalars().first()
+            if lic:
+                return {
+                    "status": "already_activated",
+                    "has_license": True,
+                    "tier": lic.tier,
+                    "license_key": lic.license_key,
+                    "expires_at": lic.expires_at.isoformat(),
+                }
+
+    # Fetch from Paddle API — no DB session open during this external call.
     try:
         paddle_resp = await paddle_request("GET", f"/transactions/{txn_id}")
     except HTTPException:
@@ -238,66 +258,68 @@ async def _paddle_verify_transaction_impl(txn_id: str, db: AsyncSession, current
         raise HTTPException(403, "Transaction does not belong to this user")
 
     plan_key = custom_data.get("plan", "premium_yearly")
-    plan = await get_plan(db, plan_key)
-    if not plan or plan["tier"] not in ("free_trial", "premium"):
-        raise HTTPException(400, f"Unknown plan: {plan_key}")
-
-    code_str, lic, inv_no, expires_at = await _activate_license(
-        db, current_user, plan, plan_key, txn_id, "paddle"
-    )
     paddle_customer_id, price_id, currency, paddle_invoice_number, amount_cents = _parse_paddle_transaction_fields(data)
-    if paddle_invoice_number:
-        inv_no = paddle_invoice_number
 
-    pay_result = await db.execute(
-        select(Payment).where(Payment.user_id == current_user.id, Payment.status == "created")
-        .order_by(Payment.created_at.desc())
-    )
-    pay_record = pay_result.scalars().first()
+    async with async_session() as db:
+        plan = await get_plan(db, plan_key)
+        if not plan or plan["tier"] not in ("free_trial", "premium"):
+            raise HTTPException(400, f"Unknown plan: {plan_key}")
 
-    if pay_record:
-        pay_record.paddle_transaction_id = txn_id
-        pay_record.paddle_customer_id = paddle_customer_id
-        pay_record.paddle_price_id = price_id
-        pay_record.status = "captured"
-        pay_record.activation_code = code_str
-        pay_record.license_id = lic.id
-        pay_record.captured_at = datetime.now(timezone.utc)
-        pay_record.invoice_number = inv_no
-        pay_record.payment_method = "card"
-    else:
-        pay_record = Payment(
-            user_id=current_user.id, user_email=current_user.email, hardware_id="",
-            paddle_transaction_id=txn_id,
-            paddle_customer_id=paddle_customer_id,
-            paddle_price_id=price_id,
-            plan=plan_key, amount=amount_cents, currency=currency,
-            status="captured", activation_code=code_str, license_id=lic.id,
-            captured_at=datetime.now(timezone.utc), invoice_number=inv_no,
-            payment_provider="paddle", payment_method="card",
-            buyer_name=current_user.name or "",
+        code_str, lic, inv_no, expires_at = await _activate_license(
+            db, current_user, plan, plan_key, txn_id, "paddle"
         )
-        db.add(pay_record)
+        if paddle_invoice_number:
+            inv_no = paddle_invoice_number
 
-    try:
-        amount_display = await complete_payment_activation(
-            db, current_user, plan, lic, expires_at,
-            payment_id=txn_id, inv_no=inv_no,
-            amount_for_display=amount_cents, currency=currency,
-            payment_method_display="Card", payment_provider="paddle",
-            buyer_country=pay_record.buyer_country if pay_record else "",
-            commit_error_context="paddle verify-transaction",
+        pay_result = await db.execute(
+            select(Payment).where(Payment.user_id == current_user.id, Payment.status == "created")
+            .order_by(Payment.created_at.desc())
         )
-    except Exception:
-        raise HTTPException(500, "Failed to activate license")
+        pay_record = pay_result.scalars().first()
 
-    return {
-        "status": "activated",
-        "has_license": True,
-        "tier": plan["tier"],
-        "license_key": lic.license_key,
-        "expires_at": expires_at.isoformat(),
-    }
+        if pay_record:
+            pay_record.paddle_transaction_id = txn_id
+            pay_record.paddle_customer_id = paddle_customer_id
+            pay_record.paddle_price_id = price_id
+            pay_record.status = "captured"
+            pay_record.activation_code = code_str
+            pay_record.license_id = lic.id
+            pay_record.captured_at = datetime.now(timezone.utc)
+            pay_record.invoice_number = inv_no
+            pay_record.payment_method = "card"
+        else:
+            pay_record = Payment(
+                user_id=current_user.id, user_email=current_user.email, hardware_id="",
+                paddle_transaction_id=txn_id,
+                paddle_customer_id=paddle_customer_id,
+                paddle_price_id=price_id,
+                plan=plan_key, amount=amount_cents, currency=currency,
+                status="captured", activation_code=code_str, license_id=lic.id,
+                captured_at=datetime.now(timezone.utc), invoice_number=inv_no,
+                payment_provider="paddle", payment_method="card",
+                buyer_name=current_user.name or "",
+            )
+            db.add(pay_record)
+
+        try:
+            amount_display = await complete_payment_activation(
+                db, current_user, plan, lic, expires_at,
+                payment_id=txn_id, inv_no=inv_no,
+                amount_for_display=amount_cents, currency=currency,
+                payment_method_display="Card", payment_provider="paddle",
+                buyer_country=pay_record.buyer_country if pay_record else "",
+                commit_error_context="paddle verify-transaction",
+            )
+        except Exception:
+            raise HTTPException(500, "Failed to activate license")
+
+        return {
+            "status": "activated",
+            "has_license": True,
+            "tier": plan["tier"],
+            "license_key": lic.license_key,
+            "expires_at": expires_at.isoformat(),
+        }
 
 
 @router.post("/paddle/webhook")

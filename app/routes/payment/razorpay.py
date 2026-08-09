@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
-from ...database import get_db
+from ...database import get_db, async_session
 from ...db_concurrency import db_write_slot
 from ...geo import get_client_ip
 from ...models import ActivationCode, CheckoutToken, Device, License, Payment, User
@@ -122,7 +122,7 @@ def verify_razorpay_webhook(body: bytes, signature: str) -> bool:
 # ── Razorpay: create order ─────────────────────────────────────────────────────
 
 @router.post("/checkout-order")
-async def create_checkout_order(request: Request, db: AsyncSession = Depends(get_db)):
+async def create_checkout_order(request: Request):
     if settings.MAINTENANCE_MODE:
         raise HTTPException(status_code=503, detail="Payments are temporarily unavailable. Please try again shortly.")
     if not settings.ENABLE_RAZORPAY:
@@ -141,96 +141,109 @@ async def create_checkout_order(request: Request, db: AsyncSession = Depends(get
         raise HTTPException(400, "Invalid user_id format")
 
     async with db_write_slot():
-        return await _create_checkout_order_impl(request, db, user_id, plan_key)
+        return await _create_checkout_order_impl(request, user_id, plan_key)
 
 
-async def _create_checkout_order_impl(request: Request, db: AsyncSession, user_id: str, plan_key: str):
-    plan_row = await get_plan(db, plan_key)
-    if plan_row is None:
-        raise HTTPException(400, f"Invalid plan: {plan_key!r}")
-
-    recent_token = await db.execute(
-        select(CheckoutToken).where(
-            CheckoutToken.user_id == user_id,
-            CheckoutToken.used == True,
-            CheckoutToken.created_at > datetime.now(timezone.utc) - CHECKOUT_TOKEN_TTL,
-        ).order_by(CheckoutToken.created_at.desc())
-    )
-    checkout_token = recent_token.scalars().first()
-    if not checkout_token:
-        raise HTTPException(403, "No valid checkout session")
-
-    user = await db.get(User, user_id)
-    if not user:
-        raise HTTPException(404, "User not found")
-
-    # Prevent double-paying: block a new order if the user already holds an
-    # active (non-revoked, unexpired) premium license. The frontend already
-    # surfaces "already_subscribed", but this enforces it server-side so a
-    # direct API call or a UI race can't create a second overlapping order.
-    await _guard_no_active_premium(db, user)
-
+async def _create_checkout_order_impl(request: Request, user_id: str, plan_key: str):
     ip = get_client_ip(request)
+    # Geo resolution is an external HTTP call — do it before opening any DB
+    # session (see razorpay_request note below for why this matters).
     geo = await _resolve_geo(request)
 
-    # Amount comes straight from the plan's own DB row (India/Razorpay only —
-    # this route requires provider == razorpay implicitly via the checkout
-    # page, so the plan's stored amount/currency is authoritative).
-    amount = plan_row["amount"]
-    currency = plan_row["currency"]
+    async with async_session() as db:
+        plan_row = await get_plan(db, plan_key)
+        if plan_row is None:
+            raise HTTPException(400, f"Invalid plan: {plan_key!r}")
 
-    hw_id = checkout_token.device_id
-    if not hw_id:
-        # Fallback for checkouts with no device_id on the token (e.g. web-initiated) —
-        # best-effort guess at which device this user most recently used.
-        dev_result = await db.execute(
-            select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
+        recent_token = await db.execute(
+            select(CheckoutToken).where(
+                CheckoutToken.user_id == user_id,
+                CheckoutToken.used == True,
+                CheckoutToken.created_at > datetime.now(timezone.utc) - CHECKOUT_TOKEN_TTL,
+            ).order_by(CheckoutToken.created_at.desc())
         )
-        device = dev_result.scalar_one_or_none()
-        hw_id = device.hardware_id if device else ""
+        checkout_token = recent_token.scalars().first()
+        if not checkout_token:
+            raise HTTPException(403, "No valid checkout session")
 
+        user = await db.get(User, user_id)
+        if not user:
+            raise HTTPException(404, "User not found")
+
+        # Prevent double-paying: block a new order if the user already holds an
+        # active (non-revoked, unexpired) premium license. The frontend already
+        # surfaces "already_subscribed", but this enforces it server-side so a
+        # direct API call or a UI race can't create a second overlapping order.
+        await _guard_no_active_premium(db, user)
+
+        # Amount comes straight from the plan's own DB row (India/Razorpay only —
+        # this route requires provider == razorpay implicitly via the checkout
+        # page, so the plan's stored amount/currency is authoritative).
+        amount = plan_row["amount"]
+        currency = plan_row["currency"]
+
+        hw_id = checkout_token.device_id
+        if not hw_id:
+            # Fallback for checkouts with no device_id on the token (e.g. web-initiated) —
+            # best-effort guess at which device this user most recently used.
+            dev_result = await db.execute(
+                select(Device).where(Device.user_id == user.id).order_by(Device.last_seen.desc())
+            )
+            device = dev_result.scalar_one_or_none()
+            hw_id = device.hardware_id if device else ""
+
+        user_email = user.email
+        user_name = user.name or ""
+
+    # razorpay_request is an external HTTP call to Razorpay's API — done here,
+    # with no DB session open, instead of the previous shape where `db`
+    # (opened via Depends(get_db) for the whole request) stayed open for the
+    # entire round trip. Under concurrent checkouts this held pooled
+    # connections idle waiting on Razorpay, exhausting the QueuePool and
+    # timing out unrelated requests.
     order_data = await razorpay_request("POST", "/orders", {
         "amount": amount,
         "currency": currency,
         "receipt": f"orieon_{user_id[:8]}_{plan_key}",
-        "notes": {"user_id": user_id, "plan": plan_key, "user_email": user.email},
+        "notes": {"user_id": user_id, "plan": plan_key, "user_email": user_email},
     })
 
-    payment = Payment(
-        user_id=user.id, user_email=user.email, hardware_id=hw_id,
-        razorpay_order_id=order_data["id"],
-        plan=plan_key, amount=amount, currency=currency,
-        status="created", ip_address=ip,
-        payment_provider="razorpay",
-        buyer_name=user.name or "",
-        buyer_country=geo.get("country_code", ""),
-        buyer_city=geo.get("city", ""),
-    )
-    db.add(payment)
-    await db.commit()
+    async with async_session() as db:
+        payment = Payment(
+            user_id=user_id, user_email=user_email, hardware_id=hw_id,
+            razorpay_order_id=order_data["id"],
+            plan=plan_key, amount=amount, currency=currency,
+            status="created", ip_address=ip,
+            payment_provider="razorpay",
+            buyer_name=user_name,
+            buyer_country=geo.get("country_code", ""),
+            buyer_city=geo.get("city", ""),
+        )
+        db.add(payment)
+        await db.commit()
 
     return {"order_id": order_data["id"], "amount": amount, "currency": currency}
 
 
 @router.post("/verify")
-async def verify_payment(body: VerifyPaymentRequest, db: AsyncSession = Depends(get_db)):
+async def verify_payment(body: VerifyPaymentRequest):
     """Verify Razorpay payment signature and activate license."""
     if not verify_razorpay_signature(body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature):
         raise HTTPException(400, "Invalid payment signature")
 
     async with db_write_slot():
-        return await _verify_payment_impl(body, db)
+        return await _verify_payment_impl(body)
 
 
-async def _verify_payment_impl(body: VerifyPaymentRequest, db: AsyncSession):
-    existing = await db.execute(
-        select(Payment)
-        .where(Payment.razorpay_payment_id == body.razorpay_payment_id)
-        .with_for_update()  # Row-level lock — blocks concurrent verify for same payment_id
-    )
-    if existing.scalars().first():
-        raise HTTPException(409, "This payment has already been processed")
-
+async def _verify_payment_impl(body: VerifyPaymentRequest):
+    # Fetch order + payment details from Razorpay's API BEFORE opening any DB
+    # session. Neither call depends on DB state — both only need IDs already
+    # present on `body`. Previously these two external HTTP calls (plus the
+    # with_for_update() duplicate-check lock) ran with `db` open for the
+    # whole function, holding a pooled connection for the full round trip to
+    # Razorpay — under concurrent verifies this exhausted the QueuePool and
+    # caused unrelated endpoints (e.g. /api/payment/my-subscription) to time
+    # out waiting for a connection that verify_payment wasn't even using yet.
     order = await razorpay_request("GET", f"/orders/{body.razorpay_order_id}")
     plan_key = order.get("notes", {}).get("plan", "premium_yearly")
     order_user_id = order.get("notes", {}).get("user_id", "")
@@ -251,57 +264,66 @@ async def _verify_payment_impl(body: VerifyPaymentRequest, db: AsyncSession):
     card_last4 = card_info.get("last4", "")
     card_country = card_info.get("issuer_country", "")
 
-    plan = await get_plan(db, plan_key)
-    if not plan:
-        raise HTTPException(400, f"Unknown plan: {plan_key}")
-    if plan["tier"] not in ("free_trial", "premium"):
-        raise HTTPException(400, f"Invalid plan tier: {plan['tier']}")
-
-    user = await db.get(User, body.user_id)
-    if not user:
-        raise HTTPException(404, "User not found")
-
-    code_str, lic, inv_no, expires_at = await _activate_license(
-        db, user, plan, plan_key, body.razorpay_payment_id, "razorpay"
-    )
-
-    pay_result = await db.execute(
-        select(Payment).where(Payment.razorpay_order_id == body.razorpay_order_id)
-    )
-    pay_record = pay_result.scalars().first()
-    if pay_record:
-        pay_record.razorpay_payment_id = body.razorpay_payment_id
-        pay_record.status = "captured"
-        pay_record.activation_code = code_str
-        pay_record.license_id = lic.id
-        pay_record.captured_at = datetime.now(timezone.utc)
-        pay_record.invoice_number = inv_no
-        pay_record.payment_method = method
-        pay_record.card_brand = card_brand
-        pay_record.card_last4 = card_last4
-        pay_record.card_country = card_country
-        pay_record.payment_method_detail = _extract_payment_method_detail(rp_payment)
-
-    method_display = _format_payment_method_display(rp_payment)
-
-    try:
-        amount_display = await complete_payment_activation(
-            db, user, plan, lic, expires_at,
-            payment_id=body.razorpay_payment_id, inv_no=inv_no,
-            amount_for_display=plan["amount"], currency=plan["currency"],
-            payment_method_display=method_display, payment_provider="razorpay",
-            buyer_country=card_country or (pay_record.buyer_country if pay_record else ""),
-            commit_error_context="verify_payment",
+    async with async_session() as db:
+        existing = await db.execute(
+            select(Payment)
+            .where(Payment.razorpay_payment_id == body.razorpay_payment_id)
+            .with_for_update()  # Row-level lock — blocks concurrent verify for same payment_id
         )
-    except Exception:
-        raise HTTPException(500, f"Activation failed. Contact support with payment ID: {body.razorpay_payment_id}")
+        if existing.scalars().first():
+            raise HTTPException(409, "This payment has already been processed")
 
-    return {
-        "success": True, "activation_code": code_str,
-        "license_key": lic.license_key, "tier": plan["tier"],
-        "expires_at": expires_at.isoformat(), "days_granted": plan["duration_days"],
-        "razorpay_payment_id": body.razorpay_payment_id,
-    }
+        plan = await get_plan(db, plan_key)
+        if not plan:
+            raise HTTPException(400, f"Unknown plan: {plan_key}")
+        if plan["tier"] not in ("free_trial", "premium"):
+            raise HTTPException(400, f"Invalid plan tier: {plan['tier']}")
+
+        user = await db.get(User, body.user_id)
+        if not user:
+            raise HTTPException(404, "User not found")
+
+        code_str, lic, inv_no, expires_at = await _activate_license(
+            db, user, plan, plan_key, body.razorpay_payment_id, "razorpay"
+        )
+
+        pay_result = await db.execute(
+            select(Payment).where(Payment.razorpay_order_id == body.razorpay_order_id)
+        )
+        pay_record = pay_result.scalars().first()
+        if pay_record:
+            pay_record.razorpay_payment_id = body.razorpay_payment_id
+            pay_record.status = "captured"
+            pay_record.activation_code = code_str
+            pay_record.license_id = lic.id
+            pay_record.captured_at = datetime.now(timezone.utc)
+            pay_record.invoice_number = inv_no
+            pay_record.payment_method = method
+            pay_record.card_brand = card_brand
+            pay_record.card_last4 = card_last4
+            pay_record.card_country = card_country
+            pay_record.payment_method_detail = _extract_payment_method_detail(rp_payment)
+
+        method_display = _format_payment_method_display(rp_payment)
+
+        try:
+            amount_display = await complete_payment_activation(
+                db, user, plan, lic, expires_at,
+                payment_id=body.razorpay_payment_id, inv_no=inv_no,
+                amount_for_display=plan["amount"], currency=plan["currency"],
+                payment_method_display=method_display, payment_provider="razorpay",
+                buyer_country=card_country or (pay_record.buyer_country if pay_record else ""),
+                commit_error_context="verify_payment",
+            )
+        except Exception:
+            raise HTTPException(500, f"Activation failed. Contact support with payment ID: {body.razorpay_payment_id}")
+
+        return {
+            "success": True, "activation_code": code_str,
+            "license_key": lic.license_key, "tier": plan["tier"],
+            "expires_at": expires_at.isoformat(), "days_granted": plan["duration_days"],
+            "razorpay_payment_id": body.razorpay_payment_id,
+        }
 
 
 # ── Razorpay webhook ───────────────────────────────────────────────────────────
